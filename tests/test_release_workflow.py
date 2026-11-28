@@ -3,7 +3,8 @@ import unittest
 from pathlib import Path
 
 
-WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "build-release.yml"
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github" / "workflows" / "build-release.yml"
 
 
 def job_section(source, name):
@@ -21,91 +22,79 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.source = WORKFLOW.read_text(encoding="utf-8")
 
-    def test_failed_or_cancelled_validation_cannot_publish(self):
-        publish = job_section(self.source, "publish")
-        self.assertIn("needs: build_validate", publish)
-        self.assertIn("if: $" + "{{ needs.build_validate.result == 'success' }}", publish)
-        self.assertNotIn("always()", publish)
+    def test_only_candidate_validation_job_exists(self):
+        jobs = re.findall(r"(?m)^  ([A-Za-z_][A-Za-z0-9_-]*):$", self.source.split("jobs:", 1)[1])
+        self.assertEqual(jobs, ["build_validate"])
 
-    def test_annotated_or_lightweight_tag_is_peeled_and_commit_rechecked(self):
+    def test_tag_commit_is_pinned_and_lightweight_or_annotated_ref_is_resolved(self):
         build = job_section(self.source, "build_validate")
-        publish = job_section(self.source, "publish")
         resolver = 'git rev-parse --verify "$GITHUB_REF^{commit}"'
-        self.assertEqual(self.source.count(resolver), 2)
+        self.assertIn(resolver, build)
         self.assertIn('[[ "$tag_commit" == "$checkout_commit" ]]', build)
         self.assertIn('[[ "$tag_commit" == "$GITHUB_SHA" ]]', build)
-        self.assertIn('[[ "$tag_commit" == "$EXPECTED_BUILD_SHA" ]]', publish)
+        self.assertGreaterEqual(build.count("scripts/verify_release_safety.py"), 2)
 
-    def test_tests_compile_and_package_validation_precede_upload(self):
+    def test_tests_compile_package_gate_and_remote_tag_recheck_precede_artifact_upload(self):
         build = job_section(self.source, "build_validate")
         tests = build.index("Run offline unit tests")
-        self.assertIn("scripts/run_release_tests.py", build)
-        self.assertIn("python3-pyqt6 rsync", build)
         compile_step = build.index("Compile Python")
         build_step = build.index("Build Debian source and binary packages")
         gate_step = build.index("Validate package identity and checksums")
-        upload_step = build.index("actions/upload-artifact")
+        recheck_step = build.index("Recheck live tag before staging candidate")
+        upload_step = build.index("Upload validated release candidate")
+        self.assertIn("scripts/run_release_tests.py", build)
+        self.assertIn("python3-pyqt6 rsync", build)
         self.assertLess(tests, compile_step)
         self.assertLess(compile_step, build_step)
         self.assertLess(build_step, gate_step)
-        self.assertLess(gate_step, upload_step)
+        self.assertLess(gate_step, recheck_step)
+        self.assertLess(recheck_step, upload_step)
         self.assertNotIn("continue-on-error: true", build)
+        self.assertNotIn("|| true", build)
 
-    def test_write_permission_is_limited_to_publish_job(self):
+    def test_workflow_has_no_write_permission_or_release_mutation_path(self):
         self.assertRegex(self.source, r"(?m)^permissions:\n  contents: read$")
-        build = job_section(self.source, "build_validate")
-        publish = job_section(self.source, "publish")
-        self.assertIn("contents: read", build)
-        self.assertIn("contents: write", publish)
+        self.assertNotIn("contents: write", self.source)
         self.assertNotIn("write-all", self.source)
+        self.assertNotRegex(self.source, r"(?i)gh api\s+--method\s+(POST|PATCH|DELETE)")
+        self.assertNotIn("draft=false", self.source)
+        self.assertNotIn("curl --request POST", self.source)
+        self.assertNotIn("RELEASE_RULESET_AUDIT_TOKEN", self.source)
 
-    def test_release_is_created_new_as_draft_and_published_last(self):
-        publish = job_section(self.source, "publish")
+    def test_checkout_does_not_persist_write_credentials(self):
         build = job_section(self.source, "build_validate")
-        self.assertIn("draft=true", publish)
-        self.assertIn("draft=false", publish)
+        self.assertIn("contents: read", build)
+        self.assertIn("persist-credentials: false", build)
+        self.assertNotIn("contents: write", build)
+
+    def test_candidate_artifact_is_unique_to_run_and_expires(self):
+        build = job_section(self.source, "build_validate")
+        self.assertIn("name: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}", build)
+        self.assertIn("path: release-bundle/", build)
+        self.assertIn("retention-days: 7", build)
+
+    def test_candidate_is_artifact_only_and_admin_gate_is_explicit(self):
+        build = job_section(self.source, "build_validate")
+        upload = build.index("Upload validated release candidate")
+        summary = build.index("Require administrator review before any Release operation")
+        self.assertLess(upload, summary)
+        self.assertIn("actions/upload-artifact@v4", build)
         self.assertIn("if-no-files-found: error", build)
-        self.assertLess(publish.index("draft=true"), publish.index("draft=false"))
-        self.assertNotIn("softprops/action-gh-release", publish)
-        self.assertNotIn("|| true", self.source)
+        self.assertIn("no GitHub Release was created or published", build)
+        self.assertIn("current remote tag still peels to the build commit", build)
+        self.assertIn("Active tag Ruleset", build)
+        self.assertIn("no bypass actors", build)
+        self.assertIn("Do not publish if either check is unavailable or fails", build)
 
-    def test_live_tag_and_ruleset_are_checked_before_create_and_publish(self):
-        publish = job_section(self.source, "publish")
-        checks = [
-            "Verify live tag target before tests and build",
-            "Recheck live tag and Ruleset before creating Release",
-            "Recheck live tag and Ruleset immediately before publication",
-        ]
-        self.assertTrue(all(check in self.source for check in checks))
-        create = publish.index("draft=true")
-        before_create = publish.index(checks[1])
-        before_publish = publish.index(checks[2])
-        publish_release = publish.index("draft=false")
-        self.assertLess(before_create, create)
-        self.assertLess(create, before_publish)
-        self.assertLess(before_publish, publish_release)
-        self.assertGreaterEqual(self.source.count("scripts/verify_release_safety.py"), 3)
-        self.assertIn("--tag-only", job_section(self.source, "build_validate"))
-        self.assertEqual(publish.count("RELEASE_RULESET_AUDIT_TOKEN:"), 2)
-        self.assertIn("${{ secrets.RELEASE_RULESET_AUDIT_TOKEN }}", publish)
-
-    def test_ruleset_guard_fails_closed_and_does_not_add_write_permission(self):
-        safety_script = (
-            WORKFLOW.parents[2] / "scripts" / "verify_release_safety.py"
-        ).read_text(encoding="utf-8")
-        self.assertIn('REQUIRED_PATTERN = "refs/tags/v*"', safety_script)
-        self.assertIn('"update", "deletion"', safety_script)
-        self.assertIn("no GitHub tag Ruleset is visible", safety_script)
-        self.assertIn("bypass_actors", safety_script)
-        self.assertRegex(self.source, r"(?m)^permissions:\n  contents: read$")
-        self.assertEqual(self.source.count("contents: write"), 1)
-
-    def test_assets_use_the_release_upload_url_as_raw_binary(self):
-        publish = job_section(self.source, "publish")
-        self.assertIn(".upload_url", publish)
-        self.assertIn("curl --fail-with-body", publish)
-        self.assertIn("--data-binary", publish)
-        self.assertNotIn('releases/$release_id/assets?name=', publish)
+    def test_unverified_ruleset_metadata_is_not_used_as_a_publication_gate(self):
+        safety_script = (ROOT / "scripts" / "verify_release_safety.py").read_text(encoding="utf-8")
+        self.assertNotIn("GraphQL", self.source)
+        self.assertNotIn("rulesets", self.source)
+        self.assertNotIn("bypassActors", safety_script)
+        self.assertNotIn("gh_graphql", safety_script)
+        docs = (ROOT / "docs" / "release-workflow.md").read_text(encoding="utf-8")
+        self.assertIn("does not specify the authorization", docs)
+        self.assertIn("**not** create a GitHub Release", docs)
 
 
 if __name__ == "__main__":
