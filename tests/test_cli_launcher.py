@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -122,13 +123,18 @@ class CliLauncherTests(unittest.TestCase):
         self.assertEqual(probe["argv"], ["-s", "-m", "src.main", "--help"])
 
     def test_cli_subcommand_arguments_are_forwarded_unchanged(self) -> None:
-        checkout, script = self._make_source()
-        arguments = ["create", "--target", "/dev/test", "--dry-run"]
+        cases = {
+            "create": ["create", "--target", "/dev/test drive", "--source", "", "--dry-run"],
+            "backup": ["backup", "--target", "/dev/backup", "--source", "/home/user data", "--yes"],
+        }
+        for mode, arguments in cases.items():
+            with self.subTest(mode=mode):
+                checkout, script = self._make_source(name=f"checkout-{mode}")
 
-        probe = self._probe(self._run(script, *arguments))
+                probe = self._probe(self._run(script, *arguments))
 
-        self.assertEqual(probe["cwd"], str(checkout))
-        self.assertEqual(probe["argv"], ["-s", "-m", "src.main", *arguments])
+                self.assertEqual(probe["cwd"], str(checkout))
+                self.assertEqual(probe["argv"], ["-s", "-m", "src.main", *arguments])
 
     def test_unrecognized_location_fails_closed_without_running_python(self) -> None:
         _, _, installed_script = self._make_package()
@@ -216,6 +222,72 @@ class CliLauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("usage: oyo-portable-system-cli", result.stdout)
         self.assertIn("{create,backup}", result.stdout)
+
+    def test_real_interpreter_ignores_cwd_pythonpath_and_user_site_decoys(self) -> None:
+        checkout, script = self._make_source(name="trusted-checkout")
+        trusted_main = checkout / "src/main.py"
+        trusted_main.write_text(
+            "import argparse, os\n"
+            "from pathlib import Path\n"
+            "Path(os.environ['TRUSTED_MAIN_MARKER']).write_text(__file__)\n"
+            "argparse.ArgumentParser(prog='trusted-cli').parse_args()\n"
+        )
+
+        caller_cwd = self.root / "caller-cwd"
+        (caller_cwd / "src").mkdir(parents=True)
+        (caller_cwd / "src/__init__.py").write_text("")
+        cwd_marker = self.root / "cwd-decoy-loaded"
+        (caller_cwd / "src/main.py").write_text(
+            f"from pathlib import Path; Path({str(cwd_marker)!r}).touch()\n"
+        )
+
+        pythonpath = self.root / "pythonpath-decoy"
+        (pythonpath / "src").mkdir(parents=True)
+        (pythonpath / "src/__init__.py").write_text("")
+        pythonpath_marker = self.root / "pythonpath-decoy-loaded"
+        (pythonpath / "src/main.py").write_text(
+            f"from pathlib import Path; Path({str(pythonpath_marker)!r}).touch()\n"
+        )
+        site_marker = self.root / "pythonpath-sitecustomize-loaded"
+        (pythonpath / "sitecustomize.py").write_text(
+            f"from pathlib import Path; Path({str(site_marker)!r}).touch()\n"
+        )
+
+        userbase = self.root / "untrusted-userbase"
+        user_site = userbase / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+        user_site.mkdir(parents=True)
+        user_site_marker = self.root / "user-site-loaded"
+        (user_site / "sitecustomize.py").write_text(
+            f"from pathlib import Path; Path({str(user_site_marker)!r}).touch()\n"
+        )
+
+        env = os.environ.copy()
+        env.update(
+            {
+                "PYTHONPATH": str(pythonpath),
+                "PYTHONHOME": str(pythonpath),
+                "PYTHONUSERBASE": str(userbase),
+                "PYTHONNOUSERSITE": "0",
+                "TRUSTED_MAIN_MARKER": str(self.root / "trusted-main-loaded"),
+            }
+        )
+        result = subprocess.run(
+            [str(script), "--help"],
+            cwd=caller_cwd,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("usage: trusted-cli", result.stdout)
+        self.assertEqual(
+            Path(env["TRUSTED_MAIN_MARKER"]).read_text(),
+            str(trusted_main),
+        )
+        for marker in (cwd_marker, pythonpath_marker, site_marker, user_site_marker):
+            self.assertFalse(marker.exists(), f"untrusted Python module ran: {marker}")
 
 
 if __name__ == "__main__":
