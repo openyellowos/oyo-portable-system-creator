@@ -3,6 +3,9 @@
   <action id="jp.openyellowos.oyo-portable-system-creator.run">
     <description>Run OYO Portable System Creator</description>
     <message>Authentication is required to create portable USB system</message>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/oyo-portable-system-creator-gui</annotate>
+    <!-- Transitional support for the existing root GUI; only DISPLAY/XAUTHORITY are retained by pkexec. -->
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

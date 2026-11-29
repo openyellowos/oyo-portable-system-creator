@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import subprocess
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
@@ -136,6 +137,40 @@ class DebianPackagingTests(unittest.TestCase):
         source_launcher = read("src/bin/oyo-portable-system-creator")
         self.assertIn("installed application at", source_launcher)
         self.assertIn("../share/oyo-portable-system-creator", source_launcher)
+        self.assertIn("/usr/libexec/oyo-portable-system-creator-gui", source_launcher)
+
+        helper = read("libexec/oyo-portable-system-creator-gui")
+        self.assertIn('HELPER_PATH = Path("/usr/libexec/oyo-portable-system-creator-gui")', helper)
+        self.assertIn('APP_ROOT = Path("/usr/share/oyo-portable-system-creator")', helper)
+        self.assertIn('"-I"', helper)
+
+        policy = read("packaging/jp.openyellowos.oyo-portable-system-creator.policy")
+        policy_root = ET.fromstring(policy)
+        action = policy_root.find("action")
+        self.assertIsNotNone(action)
+        annotations = {
+            item.attrib["key"]: item.text
+            for item in action.findall("annotate")
+        }
+        self.assertEqual(
+            annotations.get("org.freedesktop.policykit.exec.path"),
+            "/usr/libexec/oyo-portable-system-creator-gui",
+        )
+        self.assertEqual(annotations.get("org.freedesktop.policykit.exec.allow_gui"), "true")
+        self.assertIn(
+            "<annotate key=\"org.freedesktop.policykit.exec.path\">"
+            "/usr/libexec/oyo-portable-system-creator-gui</annotate>",
+            policy,
+        )
+        self.assertIn("<allow_any>no</allow_any>", policy)
+        self.assertIn("<allow_inactive>no</allow_inactive>", policy)
+        self.assertIn("<allow_active>auth_admin</allow_active>", policy)
+        self.assertIn(
+            "libexec/oyo-portable-system-creator-gui usr/libexec/", install
+        )
+        self.assertNotIn("usr/lib/policykit-1/", install)
+        self.assertFalse((ROOT / "packaging/oyo-portable-system-creator").exists())
+        self.assertIn("Polkit", read("docs/polkit-privilege-boundary.md"))
 
         workflow = read(".github/workflows/build-release.yml")
         self.assertIn("actions/upload-artifact@v4", workflow)

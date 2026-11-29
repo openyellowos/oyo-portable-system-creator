@@ -32,7 +32,23 @@ class GuiLauncherTests(unittest.TestCase):
         )
         self._write_executable(
             self.bin_dir / "pkexec",
-            '#!/bin/sh\n: > "$PKEXEC_MARKER"\nexec "$@"\n',
+            '#!/bin/sh\n'
+            '[ "$1" = "/usr/libexec/oyo-portable-system-creator-gui" ] || exit 91\n'
+            '[ "$#" -eq 1 ] || exit 92\n'
+            ': > "$PKEXEC_MARKER"\n'
+            '[ -z "${MOCK_PKEXEC_EXIT:-}" ] || exit "$MOCK_PKEXEC_EXIT"\n'
+            'unset PYTHONHOME PYTHONUSERBASE PYTHONPATH\n'
+            'exec "$MOCK_PRIVILEGED_HELPER"\n',
+        )
+        self._write_executable(
+            self.root / "mock-installed-helper",
+            "#!/usr/bin/python3\n"
+            "import json, os, sys\n"
+            "root = os.environ['MOCK_APP_ROOT']\n"
+            "os.chdir(root)\n"
+            "sys.path.insert(0, root)\n"
+            "from src.gui.main_window import run_gui\n"
+            "raise SystemExit(run_gui())\n",
         )
     def tearDown(self):
         self.temp.cleanup()
@@ -96,6 +112,7 @@ class GuiLauncherTests(unittest.TestCase):
                 ),
                 "MOCK_UID": "1000",
                 "PKEXEC_MARKER": str(self.root / "pkexec-used"),
+                "MOCK_PRIVILEGED_HELPER": str(self.root / "mock-installed-helper"),
                 "PYTHONPATH": str(self.root / "untrusted-pythonpath"),
                 "PYTHONHOME": str(self.root / "untrusted-pythonhome"),
             }
@@ -126,7 +143,7 @@ class GuiLauncherTests(unittest.TestCase):
         self.assertEqual(Path(probe["module"]).resolve(), (checkout / "src/gui/main_window.py").resolve())
         self.assertEqual(probe["pythonpath"], str(checkout))
         self.assertNotEqual(Path(probe["module"]).resolve(), (old_app / "src/gui/main_window.py").resolve())
-        self.assertTrue((self.root / "pkexec-used").exists())
+        self.assertFalse((self.root / "pkexec-used").exists())
 
     def test_source_checkout_relative_command_uses_the_current_checkout(self):
         checkout, script = self._make_source()
@@ -139,6 +156,22 @@ class GuiLauncherTests(unittest.TestCase):
 
         probe = self._probe(result)
         self.assertEqual(Path(probe["module"]).resolve(), (checkout / "src/gui/main_window.py").resolve())
+
+    def test_modified_source_checkout_never_enters_the_privileged_helper(self):
+        checkout, script = self._make_source()
+        (checkout / "src/gui/main_window.py").write_text(
+            "import os\n"
+            "def run_gui():\n"
+            "    open(os.environ['CODE_MARKER'], 'w').write(str(os.geteuid()))\n"
+            "    return 0\n"
+        )
+        marker = self.root / "source-euid"
+
+        result = self._run_launcher(script, CODE_MARKER=str(marker))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(marker.read_text(), str(os.geteuid()))
+        self.assertFalse((self.root / "pkexec-used").exists())
 
     def test_root_source_path_overwrites_inherited_python_paths(self):
         checkout, script = self._make_source()
@@ -167,8 +200,9 @@ class GuiLauncherTests(unittest.TestCase):
         self.assertEqual(probe["lc_messages"], "ja_JP.UTF-8")
         self.assertFalse((self.root / "pkexec-used").exists())
 
-    def test_pkexec_receives_display_auth_locale_and_only_the_selected_import_root(self):
-        checkout, script = self._make_source()
+    def test_installed_launcher_uses_only_the_fixed_privileged_helper(self):
+        checkout, _ = self._make_source()
+        _, app_root, script = self._make_package()
 
         result = self._run_launcher(
             script,
@@ -178,26 +212,36 @@ class GuiLauncherTests(unittest.TestCase):
             LANGUAGE="ja:en",
             LC_ALL="C.UTF-8",
             LC_MESSAGES="ja_JP.UTF-8",
+            MOCK_APP_ROOT=str(app_root),
         )
 
         probe = self._probe(result)
-        self.assertEqual(Path(probe["module"]).resolve(), (checkout / "src/gui/main_window.py").resolve())
-        self.assertEqual(probe["pythonpath"], str(checkout))
-        self.assertIsNone(probe["pythonhome"])
-        self.assertEqual(probe["no_user_site"], "1")
-        self.assertEqual(probe["display"], ":72")
-        self.assertEqual(probe["xauthority"], "/tmp/explicit-xauthority")
-        self.assertEqual(probe["lang"], "ja_JP.UTF-8")
-        self.assertEqual(probe["language"], "ja:en")
-        self.assertEqual(probe["lc_all"], "C.UTF-8")
-        self.assertEqual(probe["lc_messages"], "ja_JP.UTF-8")
+        self.assertEqual(Path(probe["module"]).resolve(), (app_root / "src/gui/main_window.py").resolve())
+        self.assertNotEqual(Path(probe["module"]).resolve(), (checkout / "src/gui/main_window.py").resolve())
         self.assertTrue((self.root / "pkexec-used").exists())
 
+    def test_pkexec_cancel_and_failure_never_start_the_helper(self):
+        _, app_root, script = self._make_package()
+        for code in ("126", "127"):
+            with self.subTest(code=code):
+                marker = self.root / f"helper-started-{code}"
+                helper = self.root / f"mock-helper-{code}"
+                helper.write_text(f"#!/bin/sh\n: > {marker}\nexit 0\n")
+                helper.chmod(0o755)
+                result = self._run_launcher(
+                    script,
+                    MOCK_APP_ROOT=str(app_root),
+                    MOCK_PRIVILEGED_HELPER=str(helper),
+                    MOCK_PKEXEC_EXIT=code,
+                )
+                self.assertEqual(result.returncode, int(code), result.stderr)
+                self.assertFalse(marker.exists())
+
     def test_xauthority_keeps_the_previous_home_fallback(self):
-        _, script = self._make_source()
+        _, app_root, script = self._make_package()
 
         result = self._run_launcher(
-            script, HOME="/tmp/nonroot-home", XAUTHORITY=""
+            script, HOME="/tmp/nonroot-home", XAUTHORITY="", MOCK_APP_ROOT=str(app_root)
         )
 
         self.assertEqual(self._probe(result)["xauthority"], "/tmp/nonroot-home/.Xauthority")
@@ -214,12 +258,13 @@ class GuiLauncherTests(unittest.TestCase):
         checkout, _ = self._make_source()
         _, app_root, script = self._make_package()
 
-        result = self._run_launcher(script)
+        result = self._run_launcher(script, MOCK_APP_ROOT=str(app_root))
 
         probe = self._probe(result)
         self.assertEqual(Path(probe["module"]).resolve(), (app_root / "src/gui/main_window.py").resolve())
-        self.assertEqual(probe["pythonpath"], str(app_root))
+        self.assertIsNone(probe["pythonpath"])
         self.assertNotEqual(Path(probe["module"]).resolve(), (checkout / "src/gui/main_window.py").resolve())
+        self.assertTrue((self.root / "pkexec-used").exists())
 
     def test_malformed_source_checkout_fails_instead_of_falling_back_to_old_package(self):
         checkout, script = self._make_source()
