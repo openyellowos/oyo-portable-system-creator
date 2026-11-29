@@ -1,38 +1,137 @@
-name: Build .deb and Publish Release
+name: Build and validate Debian release candidate
 
 on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: debian-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build:
+  build_validate:
+    name: Test and build the exact tagged commit
     runs-on: ubuntu-latest
-
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the pushed tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Install build deps
+      - name: Resolve and pin tag target
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_TYPE" == "tag" ]]
+          [[ "$GITHUB_REF" == refs/tags/v* ]]
+          tag_commit="$(git rev-parse --verify "$GITHUB_REF^{commit}")"
+          checkout_commit="$(git rev-parse --verify 'HEAD^{commit}')"
+          [[ "$tag_commit" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$tag_commit" == "$checkout_commit" ]]
+          [[ "$tag_commit" == "$GITHUB_SHA" ]]
+          echo "commit=$tag_commit" >> "$GITHUB_OUTPUT"
+          echo "Pinned tag $GITHUB_REF_NAME to $tag_commit"
+
+      - name: Verify live tag target before tests and build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 scripts/verify_release_safety.py \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "$GITHUB_REF_NAME" \
+            --expected-commit "${{ steps.pin.outputs.commit }}"
+
+      - name: Install offline test and Debian build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential devscripts debhelper dpkg-dev gnupg dh-python python3
+          sudo apt-get install -y build-essential devscripts debhelper dpkg-dev dh-python python3 python3-pyqt6 rsync
 
-      - name: Build
+      - name: Run offline unit tests (no device operations)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: /usr/bin/python3 scripts/run_release_tests.py
+
+      - name: Compile Python
+        run: |
+          /usr/bin/python3 -m compileall -q src tests scripts
+          find src tests scripts -type d -name __pycache__ -prune -exec rm -rf {} +
+
+      - name: Build Debian source and binary packages
         run: dpkg-buildpackage -us -uc
 
-      - name: Collect artifacts
+      - name: Stage candidate build outputs
+        shell: bash
         run: |
-          mkdir -p dist
+          set -euo pipefail
+          mkdir -p release-bundle/assets
           shopt -s nullglob
-          mv ../*.deb ../*.changes ../*.buildinfo ../*.dsc ../*.tar.* dist/ || true
+          candidates=(../*.deb ../*.changes ../*.buildinfo ../*.dsc ../*.tar.*)
+          if (( ${#candidates[@]} == 0 )); then
+            echo "No Debian build outputs were produced" >&2
+            exit 1
+          fi
+          cp -- "${candidates[@]}" release-bundle/assets/
 
-      - name: Create/Update Release
-        uses: softprops/action-gh-release@v2
+      - name: Validate package identity and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' \
+            > "$RUNNER_TEMP/existing-release-tags.txt"
+          /usr/bin/python3 scripts/release_gate.py \
+            --tag "$GITHUB_REF_NAME" \
+            --tag-commit "${{ steps.pin.outputs.commit }}" \
+            --checkout-commit "$(git rev-parse --verify 'HEAD^{commit}')" \
+            --changelog debian/changelog \
+            --artifacts release-bundle/assets \
+            --manifest-output release-bundle/manifest.json \
+            --release-tags-file "$RUNNER_TEMP/existing-release-tags.txt"
+
+      - name: Recheck live tag before staging candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 scripts/verify_release_safety.py \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "$GITHUB_REF_NAME" \
+            --expected-commit "${{ steps.pin.outputs.commit }}"
+
+      - name: Upload validated release candidate
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ github.ref_name }}
-          generate_release_notes: true
-          files: |
-            dist/*.deb
-            dist/*.changes
-            dist/*.buildinfo
-            dist/*.dsc
-            dist/*.tar.*
+          name: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-bundle/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Require administrator review before any Release operation
+        env:
+          EXPECTED_BUILD_SHA: ${{ steps.pin.outputs.commit }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Release candidate staged; no GitHub Release was created or published"
+            echo
+            echo "Candidate tag: \`$GITHUB_REF_NAME\`"
+            echo "Package version: \`${GITHUB_REF_NAME#v}\`"
+            echo "Build commit: \`$EXPECTED_BUILD_SHA\`"
+            echo "Artifact: \`release-candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT\` (7-day retention)"
+            echo
+            echo "Before an administrator creates or publishes a Release, manually verify that the current remote tag still peels to the build commit above and that an Active tag Ruleset covers \`refs/tags/v*\` with updates and deletions restricted and no bypass actors. Ruleset information is not machine-audited by this workflow."
+            echo
+            echo "GitHub does not offer an atomic publish-if-tag-still-points-to-SHA operation. Do not publish if either check is unavailable or fails."
+          } >> "$GITHUB_STEP_SUMMARY"
