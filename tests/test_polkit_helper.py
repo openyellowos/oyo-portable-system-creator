@@ -71,6 +71,7 @@ class PolkitHelperTests(unittest.TestCase):
             "XDG_RUNTIME_DIR": "/run/user/1000",
             "WAYLAND_DISPLAY": "wayland-0",
             "LOCPATH": "/tmp/locales",
+            "PATH": "/tmp/attacker-bin",
         }
         with mock.patch.dict(os.environ, hostile_environment, clear=True):
             with self.assertRaisesRegex(HELPER.HelperError, "failed to replace"):
@@ -82,9 +83,15 @@ class PolkitHelperTests(unittest.TestCase):
         self.assertIn(str(self.app_root), calls["argv"])
         self.assertEqual(
             calls["environment"],
-            {"DISPLAY": ":99", "XAUTHORITY": "/tmp/session.Xauthority", "LANG": "ja_JP.UTF-8"},
+            {
+                "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                "DISPLAY": ":99",
+                "XAUTHORITY": "/tmp/session.Xauthority",
+                "LANG": "ja_JP.UTF-8",
+            },
         )
         self.assertNotIn("/tmp/attacker", calls["argv"])
+        self.assertNotEqual(calls["environment"]["PATH"], "/tmp/attacker-bin")
 
     def test_rejects_extra_arguments_and_alternate_invocation_path(self):
         for argv in ([str(self.helper), "--", "/bin/bash"], ["/tmp/copied-helper"]):

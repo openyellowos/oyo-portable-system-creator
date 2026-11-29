@@ -12,6 +12,7 @@ import sys
 HELPER_PATH = Path("/usr/libexec/oyo-portable-system-creator-gui")
 APP_ROOT = Path("/usr/share/oyo-portable-system-creator")
 PYTHON = "/usr/bin/python3"
+SAFE_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 ENTRYPOINT = (
     "import os, sys; root = sys.argv[1]; os.chdir(root); "
     "sys.path.insert(0, root); "
@@ -106,11 +107,12 @@ def run(
     entrypoint = app_root / "src/gui/main_window.py"
     _check_owned(entrypoint, expected_owner_uid, directory=False)
 
-    safe_environment = {
+    safe_environment = {"PATH": SAFE_PATH}
+    safe_environment.update({
         key: os.environ[key]
         for key in GUI_ENVIRONMENT
         if key in os.environ and os.environ[key]
-    }
+    })
     chdir(str(app_root))
     execve(
         PYTHON,
