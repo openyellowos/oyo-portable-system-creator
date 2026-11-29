@@ -46,53 +46,66 @@ python3 -m compileall src
 
 ## Debian パッケージ作成
 
+パッケージは Debian source format `3.0 (native)` を使用します。`debian/control` の `Build-Depends` は `debhelper-compat (= 13)`、`dh-python`、`python3` です（`debhelper` パッケージが `debhelper-compat (= 13)` を提供します）。これらに加えてビルドツールの `build-essential` と `dpkg-dev` を用意します。
+
 ```bash
-sudo apt install build-essential debhelper dh-python python3 python3-pyqt6
+sudo apt install build-essential dpkg-dev debhelper dh-python python3
+```
+
+以下は `Build-Depends` ではなく、ローカルで CI のテストやリリース補助作業も行う場合に追加するツールです。`python3-pyqt6` と `rsync` は CI のテスト環境用、`devscripts` は `dch` コマンド用です。
+
+```bash
+sudo apt install devscripts python3-pyqt6 rsync
+```
+
+ソースパッケージとバイナリパッケージは、それぞれ次のコマンドでビルドできます（生成物は親ディレクトリに出力されます）。
+
+実行時コマンドとDebian 13の提供パッケージ、Depends / Recommends / Essentialによる導入保証、およびホストと対象イメージの違いは[Debian 13ランタイム依存関係一覧](docs/debian-runtime-dependencies.md)を参照してください。
+
+```bash
+# バイナリパッケージ（.deb）
 dpkg-buildpackage -us -uc -b
+
+# ソースパッケージ（.dsc と native source tarball）
+dpkg-buildpackage -us -uc -S
+
+# CI と同様にソースとバイナリをまとめてビルド
+dpkg-buildpackage -us -uc
+```
+
+生成物を確認します。`.changes` と `.buildinfo` には成果物の一覧と SHA-256 が記録されます。ソースパッケージの展開確認では `.dsc` と tarball の整合性も検査できます。
+
+```bash
+PACKAGE_VERSION=REPLACE_WITH_BUILT_VERSION  # 説明用の置き換え値。実際にビルドしたバージョンを指定する
+ls -l ../oyo-portable-system-creator_${PACKAGE_VERSION}_*
+dpkg-deb --info ../oyo-portable-system-creator_${PACKAGE_VERSION}_*.deb
+dpkg-deb --contents ../oyo-portable-system-creator_${PACKAGE_VERSION}_*.deb
+sed -n '1,240p' ../oyo-portable-system-creator_${PACKAGE_VERSION}_*.changes
+sed -n '1,240p' ../oyo-portable-system-creator_${PACKAGE_VERSION}_*.buildinfo
+ls -l ../oyo-portable-system-creator_${PACKAGE_VERSION}.dsc ../oyo-portable-system-creator_${PACKAGE_VERSION}.tar.*
+dpkg-source -x ../oyo-portable-system-creator_${PACKAGE_VERSION}.dsc /tmp/oyo-portable-system-creator-source-${PACKAGE_VERSION}
 ```
 
 ## リリース手順
 
-GitHub Actions により、`v*` 形式のタグを push すると自動で `.deb` をビルドし、GitHub Release に生成物を添付します。
+`.github/workflows/build-release.yml` は `v*` 形式のタグ push で起動し、対象コミットのテスト、ソース・バイナリのビルド、成果物の検証を行います。検証済み成果物は7日間保持される GitHub Actions artifact に保存されます。このワークフローは GitHub Release を作成・公開せず、Release への添付も行いません。Release の作成・公開には、成果物・manifest・タグの参照先を確認したうえで、管理者による別途の承認と手動操作が必要です。
 
-まず `debian/changelog` の先頭エントリを次のリリース版に更新します。Git タグは Debian パッケージ版の upstream version に合わせて、たとえば `0.1.0-1` に対して `v0.1.0` を使います。
+`debian/changelog` の先頭エントリを、リリース時に決定したバージョンに更新し、ディストリビューションを `unstable` などのリリース済み値にします（`UNRELEASED` のままではワークフローの検証に失敗します）。Git タグは changelog のバージョンと一致させ、`vMAJOR.MINOR.PATCH` 形式にします。`3.0 (native)` 形式なので Debian revision は付けません。タグは `v<決定したバージョン>`、changelog は `debian revision` を付けない同じバージョン、という対応です。
 
-`debian/changelog` は手動編集でも更新できますが、Debian では `dch` コマンドを使うのが一般的です。`dch` は `devscripts` パッケージに含まれます。
-
-```bash
-sudo apt install devscripts
-```
-
-Debian revision だけを 1 つ上げる場合:
+`debian/changelog` は手動編集もできますが、`devscripts` に含まれる `dch` を使って更新できます。`dch -i` は現在のバージョンを機械的に増分する操作であり、プロジェクトの次のリリース版を決めるものではありません。リリース版は別途決定し、指定する場合は native version（Debian revision なし）を渡します。以下の値は書式を示すだけのプレースホルダーで、実際のリリース版を示していません。
 
 ```bash
-dch -i
+RELEASE_VERSION=REPLACE_WITH_DECIDED_VERSION  # プレースホルダー。実際に決定したバージョンに置き換える
+dch --newversion "$RELEASE_VERSION"
 ```
 
-upstream version を指定して新しいリリースを作る場合:
-
-```bash
-dch -v 0.1.0-1
-```
-
-その後、生成された changelog エントリの本文を編集します。
-
-```debchanges
-oyo-portable-system-creator (0.1.0-1) unstable; urgency=medium
-
-  * Release notes here.
-
- -- OYO Team <devnull@example.com>  Thu, 20 Mar 2026 00:00:00 +0000
-```
+生成されたエントリの内容とディストリビューション（`unstable` など）を編集し、バージョンがタグから `v` を除いた値と一致することを確認します。次のコマンドも形式例です。`RELEASE_VERSION` は上記のプレースホルダーを実際に決定した値へ置き換えてください。
 
 ```bash
 git add debian/changelog
-git commit -m "Release 0.1.0"
-git tag v0.1.0
-git push origin v0.1.0
+git commit -m "Release ${RELEASE_VERSION}"
+git tag "v${RELEASE_VERSION}"
+git push origin "v${RELEASE_VERSION}"
 ```
 
-実行されるワークフロー:
-- `.github/workflows/build-release.yml`
-- `dpkg-buildpackage -us -uc` で Debian パッケージをビルド
-- `.deb`, `.changes`, `.buildinfo`, `.dsc`, `.tar.*` を Release に添付
+ワークフローは `.deb`、`.dsc`、`.changes`、`.buildinfo`、native source tarball を検査し、`.changes` と `.dsc` に記録されたファイル一覧・サイズ・SHA-256 も照合します。成功後は Actions の実行結果から artifact を取得できます。GitHub Release への公開は別作業であり、管理者が workflow summary と artifact を確認してから行います。

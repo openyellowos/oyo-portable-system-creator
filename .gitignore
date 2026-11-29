@@ -8,7 +8,7 @@ __pycache__/
 debian/.debhelper/
 debian/debhelper-build-stamp
 debian/files
-debian/oyo-portable-usb-creator/
+debian/oyo-portable-system-creator/
 debian/*.debhelper
 debian/*.substvars
 
