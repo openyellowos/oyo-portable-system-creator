@@ -1,0 +1,130 @@
+#!/usr/bin/python3 -I
+"""Start the installed GUI from a fixed, root-owned application tree."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import stat
+import sys
+
+
+HELPER_PATH = Path("/usr/libexec/oyo-portable-system-creator-gui")
+APP_ROOT = Path("/usr/share/oyo-portable-system-creator")
+PYTHON = "/usr/bin/python3"
+SAFE_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+ENTRYPOINT = (
+    "import os, sys; root = sys.argv[1]; os.chdir(root); "
+    "sys.path.insert(0, root); "
+    "from src.gui.main_window import run_gui; raise SystemExit(run_gui())"
+)
+GUI_ENVIRONMENT = (
+    "DISPLAY",
+    "XAUTHORITY",
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "LC_MESSAGES",
+)
+
+
+class HelperError(RuntimeError):
+    """Raised when the fixed privileged execution boundary is not satisfied."""
+
+
+def _check_owned(path: Path, owner_uid: int, *, directory: bool) -> os.stat_result:
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise HelperError(f"required installed path is unavailable: {path}") from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise HelperError(f"refusing a symbolic link in trusted path: {path}")
+    expected_type = stat.S_ISDIR if directory else stat.S_ISREG
+    if not expected_type(info.st_mode):
+        raise HelperError(f"unexpected file type in trusted path: {path}")
+    if info.st_uid != owner_uid or info.st_mode & 0o022:
+        raise HelperError(f"trusted path is not root-owned and protected from group/user writes: {path}")
+    return info
+
+
+def _check_directory_chain(path: Path, owner_uid: int, trusted_prefix: Path = Path("/")) -> None:
+    absolute = Path(os.path.abspath(path))
+    prefix = Path(os.path.abspath(trusted_prefix))
+    try:
+        relative = absolute.relative_to(prefix)
+    except ValueError as exc:
+        raise HelperError(f"trusted path is outside its protected prefix: {path}") from exc
+    current = prefix
+    _check_owned(current, owner_uid, directory=True)
+    for component in relative.parts:
+        current = current / component
+        _check_owned(current, owner_uid, directory=True)
+
+
+def _check_trusted_tree(app_root: Path, owner_uid: int, trusted_prefix: Path) -> None:
+    _check_directory_chain(app_root, owner_uid, trusted_prefix)
+    src = app_root / "src"
+    _check_owned(src, owner_uid, directory=True)
+    for current, dirnames, filenames in os.walk(src, followlinks=False):
+        directory = Path(current)
+        _check_owned(directory, owner_uid, directory=True)
+        for name in dirnames:
+            candidate = directory / name
+            _check_owned(candidate, owner_uid, directory=True)
+        for name in filenames:
+            _check_owned(directory / name, owner_uid, directory=False)
+
+
+def run(
+    argv: list[str] | None = None,
+    *,
+    helper_path: Path = HELPER_PATH,
+    app_root: Path = APP_ROOT,
+    effective_uid: int | None = None,
+    expected_owner_uid: int = 0,
+    trusted_prefix: Path = Path("/"),
+    execve=None,
+    chdir=None,
+) -> int:
+    """Validate fixed paths, discard caller-controlled environment and exec GUI.
+
+    The path/uid/function parameters are internal seams for isolated unit tests;
+    the command-line interface exposes no path or command selection.
+    """
+    argv = sys.argv if argv is None else argv
+    execve = os.execve if execve is None else execve
+    chdir = os.chdir if chdir is None else chdir
+    effective_uid = os.geteuid() if effective_uid is None else effective_uid
+
+    if effective_uid != 0:
+        raise HelperError("privileged GUI helper must run as root")
+    if not argv or argv[0] != str(helper_path) or len(argv) != 1:
+        raise HelperError("unexpected helper invocation")
+
+    _check_directory_chain(helper_path.parent, expected_owner_uid, trusted_prefix)
+    _check_owned(helper_path, expected_owner_uid, directory=False)
+    _check_trusted_tree(app_root, expected_owner_uid, trusted_prefix)
+    entrypoint = app_root / "src/gui/main_window.py"
+    _check_owned(entrypoint, expected_owner_uid, directory=False)
+
+    safe_environment = {"PATH": SAFE_PATH}
+    safe_environment.update({
+        key: os.environ[key]
+        for key in GUI_ENVIRONMENT
+        if key in os.environ and os.environ[key]
+    })
+    chdir(str(app_root))
+    execve(
+        PYTHON,
+        [PYTHON, "-I", "-c", ENTRYPOINT, str(app_root)],
+        safe_environment,
+    )
+    raise HelperError("failed to replace privileged helper with the installed GUI")
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(run())
+    except (HelperError, OSError) as exc:
+        print(f"oyo-portable-system-creator: error: {exc}", file=sys.stderr)
+        raise SystemExit(1)

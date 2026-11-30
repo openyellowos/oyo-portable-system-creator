@@ -85,9 +85,10 @@ oyo-portable-system-creator/
 ├── desktop/
 │   ├── oyo-portable-system-creator.desktop
 │   └── oyo-portable-system-creator.svg
+├── libexec/
+│   └── oyo-portable-system-creator-gui
 ├── packaging/
-│   ├── jp.openyellowos.oyo-portable-system-creator.policy
-│   └── oyo-portable-system-creator
+│   └── jp.openyellowos.oyo-portable-system-creator.policy
 └── src/
     ├── bin/
     │   ├── oyo-portable-system-creator

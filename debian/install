@@ -4,4 +4,4 @@ src usr/share/oyo-portable-system-creator/
 desktop/oyo-portable-system-creator.desktop usr/share/applications/
 desktop/oyo-portable-system-creator.svg usr/share/icons/hicolor/scalable/apps/
 packaging/jp.openyellowos.oyo-portable-system-creator.policy usr/share/polkit-1/actions/
-packaging/oyo-portable-system-creator usr/lib/policykit-1/
+libexec/oyo-portable-system-creator-gui usr/libexec/

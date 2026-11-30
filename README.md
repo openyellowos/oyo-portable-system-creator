@@ -62,6 +62,8 @@ sudo apt install devscripts python3-pyqt6 rsync
 
 実行時コマンドとDebian 13の提供パッケージ、Depends / Recommends / Essentialによる導入保証、およびホストと対象イメージの違いは[Debian 13ランタイム依存関係一覧](docs/debian-runtime-dependencies.md)を参照してください。
 
+GUIの特権起動は、インストール済みパッケージの固定パスhelperと専用Polkit actionを使用します。ソースcheckoutからのGUI起動は開発用として現在のユーザー権限で実行され、checkout内のコードをPolkit経由でroot実行しません。checkoutで特権動作を試す場合は、Debianパッケージを隔離環境へ構築して確認してください。設計と実機再テスト手順は[Polkit権限境界](docs/polkit-privilege-boundary.md)を参照してください。
+
 ```bash
 # バイナリパッケージ（.deb）
 dpkg-buildpackage -us -uc -b
