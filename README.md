@@ -19,8 +19,11 @@ src/bin/oyo-portable-system-creator
 
 ## 対応範囲
 - open.Yellow.os
-- ext4 root
-- GPT + EFI/FAT32 + root/ext4
+- USB上のext4 root（非暗号化、または本アプリが作成するLUKS2暗号化root）
+- GPT + BIOS Boot Partition + EFI/FAT32 + /boot/ext4 + root/ext4
+- x86_64でのUEFI起動、Legacy BIOS起動
+
+LUKS2ではroot領域を暗号化します。ESPと独立した`/boot`は非暗号化です。v1.0.0の公開前に、LUKS2とLegacy BIOSの現行候補版での回帰実機試験を実施します。
 
 ## 後始末と制限
 
@@ -35,7 +38,7 @@ USB 作成処理では systemd-logind の `sleep` / `idle` inhibitor を取得�
 ## 非対応
 - 一般 Debian/Ubuntu
 - 復元/修復
-- LVM/mdraid/dm-crypt
+- LVM・mdraid、および本アプリが作成するLUKS2以外の任意のdm-crypt構成の移行・復旧
 
 ## テスト
 
