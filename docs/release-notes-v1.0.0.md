@@ -2,7 +2,7 @@
 
 ## 位置付け
 
-open.Yellow.os Portable System Creator の最初の正式安定版です。目的は、対象USBにPortable Systemを作成し、そのUSBから起動して利用できることです。
+open.Yellow.os Portable System Creator の最初の正式安定版です。目的は、対象USBにPortable Systemを作成し、そのUSBから起動して利用できることです。**正式サポート対象には非暗号化・LUKS2暗号化root、UEFI・Legacy BIOS起動を含めます。** ただし、実機検証の対象バージョンと範囲は下記で区別します。
 
 この文書はv1.0.0の**リリース準備・最終審査用**です。本文中の検証結果は明記した実機構成とコミットに限定します。Gitタグ・GitHub Releaseの作成や公開を意味しません。
 
@@ -15,6 +15,14 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 - 処理中と後始末を含む期間にsystemd-logindのsleep/idle inhibitorを取得・解放。
 - GUIの権限昇格を専用Polkit actionと固定インストール先のhelperに限定。
 - Debianパッケージの依存関係・検証、タグに固定したリリース候補CIとSHA-256照合を整備。GitHub Releaseの公開は自動化しない。
+
+## v1.0.0の正式サポート対象
+
+- **非暗号化root（ext4）およびアプリが作成するLUKS2暗号化root**。LUKS2の場合は暗号化領域を開いた後にrootをext4として利用し、ESPと独立した`/boot`は暗号化の対象外です。
+- **UEFIおよびLegacy BIOS起動（x86_64）**。GPT上にBIOS Boot PartitionとEFI System Partitionを用意し、GRUBの`i386-pc`と`x86_64-efi`の両起動方式に対応します。
+- GUIからのUSB診断・作成と通常の安全停止/クリーンアップ。ホストやUSBの全構成での動作保証とは異なります。
+
+製品責任者による2026-12-03の追加入力では、**公開済み`v0.6.2`でLUKSおよびLegacy BIOS起動に成功した実績がある**とのことです。これはサポート対象に含める根拠ですが、今回のPR #30統合後のビルドの追加実機テスト結果と混同しません。v1.0.0公開前には、少なくとも**現行候補コードでのLUKS起動とLegacy BIOS起動の回帰確認**、必要な受入証跡の記録を行います。
 
 ## 実機確認済みの動作
 
@@ -29,6 +37,8 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 | 作成正常終了後のマウント・作業用一時ディレクトリ解放 | PASS | 今回のUSB作成正常系 |
 | 作成USBからのUEFI起動 | PASS | 同一テストPC、root=/dev/sdb4 (ext4, rw) |
 | ファイル保存後の再起動・データ保持 | PASS | 同一USB・同一テストPCで確認 |
+| LUKS暗号化からの起動 | 過去バージョンで動作報告あり | 製品責任者によるv0.6.2実績。現行候補の回帰実機テストは未完了 |
+| Legacy BIOSからの起動 | 過去バージョンで動作報告あり | 製品責任者によるv0.6.2実績。現行候補の回帰実機テストは未完了 |
 
 [作成・起動記録](https://github.com/openyellowos/oyo-portable-system-creator/issues/11#issuecomment-7278927127) / [UEFIとrootの確認](https://github.com/openyellowos/oyo-portable-system-creator/issues/11#issuecomment-7278975720) / [永続性確認](https://github.com/openyellowos/oyo-portable-system-creator/issues/11#issuecomment-7279065366) / [Polkit実機検証](https://github.com/openyellowos/oyo-portable-system-creator/issues/29#issuecomment-7278248909)。
 
@@ -38,16 +48,15 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 - 通常のlogind経由のサスペンド/アイドル抑止を実装していますが、蓋閉じ、強制スリープ、管理者による抑止上書き、電源断やファームウェアの動作までは保証しません。USB作成中は蓋を閉じたり電源を切ったりしないでください（[#10](https://github.com/openyellowos/oyo-portable-system-creator/issues/10)）。
 - 通常のエラーと協調的キャンセルでは後始末を試みます。SIGKILL、突然の電源断、管理対象プロセス群を脱出した子孫による残存マウント・不完全な出力は自動復旧を保証しません。異常終了後に再実行する場合は管理者による状態確認が必要です。残存リソースを検出した場合は安全停止します（[#11](https://github.com/openyellowos/oyo-portable-system-creator/issues/11)）。
 - root GUIはX11/XWayland互換経路を利用します。D-Bus、XDG_RUNTIME_DIR、Qtスタイル関連の警告が観測されることがありますが、今回の実機シナリオでは主要機能の障害は確認されませんでした。すべての表示環境やテーマ追従を保証するものではありません（[#28](https://github.com/openyellowos/oyo-portable-system-creator/issues/28)）。
-- **今回の最新ソースに対する実機受入試験が未完了の範囲**: GUIのLUKS暗号化オプション、Legacy BIOS起動、CLI backup、X11のみの別環境、inactive/remoteセッションのPolkit動作、正式なopen.Yellow.osリリースイメージ全体でのエンドツーエンド試験。未検証であることと、機能が存在しない/失敗することは異なります。正式なサポート範囲と追加試験要否を公開前に決定してください。
+- **今回の最新ソースに対する回帰実機テストが未完了のサポート対象**: LUKS2暗号化USBの作成・起動、Legacy BIOSでの起動。いずれもv0.6.2での動作実績があると製品責任者から報告されていますが、最新候補版のPASSとはまだ判定しません。加えてCLI backup、X11のみの別環境、inactive/remoteセッションのPolkit動作、正式なopen.Yellow.osリリースイメージ全体でのエンドツーエンド試験は今回未完了です。
 
 ## 公開前の必須ゲート
 
 [リリース追跡Issue #31](https://github.com/openyellowos/oyo-portable-system-creator/issues/31)に従い、次を満たすまでタグ作成・公開を行わないでください。
 
-1. #10・#11・#28の残存リスクを製品責任者が明示的に受け入れ、未検証機能のサポート表明範囲を確定する。
+1. #10・#11・#28の残存リスクを製品責任者が明示的に受け入れ、**サポート対象のLUKS2とLegacy BIOSの現行候補版による回帰実機確認**を完了し、結果を記録する。
 2. `v1.0.0`と`debian/changelog`の版、Debian distribution、公開用ノートを独立レビューし、mainへ承認済みの変更だけを統合する。
 3. GitHubのActive Tag Ruleset `protect-release-tags`（ID: 28660228）が`refs/tags/v*`を対象とし、更新・削除禁止、除外なし、**管理者画面でBypass listが空**であることを確認する。
 4. 新規`v1.0.0`タグは別途明示承認後に、承認済みmainの正確なコミットにのみ作成する。既存の`v0.6.2`タグ/Releaseは変更しない。
 5. exact-tag Actionsでテスト、Debianソース・バイナリビルド、manifestとハッシュ照合が成功し、管理者が公開直前にタグSHA・Ruleset・成果物を再照合する。
 6. GitHub Releaseは自動作成・公開されない。管理者による明示的な最終承認と手動公開を別途必要とする。
-
