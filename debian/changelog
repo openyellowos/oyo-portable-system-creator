@@ -1,6 +1,8 @@
 oyo-portable-system-creator (1.0.0) unstable; urgency=medium
 
   * Portable USBを作成して起動・継続利用できる最初の正式安定版。
+  * 非暗号化rootとLUKS2暗号化root、UEFI/Legacy BIOSの両起動方式を
+    v1.0.0の正式サポート範囲に含める。
   * GUI/CLIの起動・診断・USBコピー進捗とDebianパッケージを整備。
   * 排他制御、GUIキャンセル、残存マウント・swap・暗号化
     リソースの検出、破壊的操作前の安全停止を強化。
