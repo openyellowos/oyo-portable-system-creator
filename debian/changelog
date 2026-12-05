@@ -1,4 +1,20 @@
-oyo-portable-system-creator (0.6.2) UNRELEASED; urgency=medium
+oyo-portable-system-creator (1.0.0) unstable; urgency=medium
+
+  * Portable USBを作成して起動・継続利用できる最初の正式安定版。
+  * 非暗号化rootとLUKS2暗号化root、UEFI/Legacy BIOSの両起動方式を
+    v1.0.0の正式サポート範囲に含める。
+  * GUI/CLIの起動・診断・USBコピー進捗とDebianパッケージを整備。
+  * 排他制御、GUIキャンセル、残存マウント・swap・暗号化
+    リソースの検出、破壊的操作前の安全停止を強化。
+  * systemd-logindのsleep/idle inhibitorで作成中の
+    通常のサスペンドを抑止し、処理終了時に解放。
+  * 固定パスの専用Polkit helper/actionによるGUI認証を整備。
+  * ソース・バイナリの検証を行うリリース候補CIを整備。
+  * 機能保証範囲と既知の制限はdocs/release-notes-v1.0.0.mdを参照。
+
+ -- toshio <solution92001@gmail.com>  Thu, 03 Dec 2026 22:34:38 +0900
+
+oyo-portable-system-creator (0.6.2) unstable; urgency=medium
 
   * ログの内容を修正
 
