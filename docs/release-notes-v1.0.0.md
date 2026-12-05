@@ -26,17 +26,20 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 
 ## 実機確認済みの動作
 
-基準ソース: `6e069a01f831846d06ccfb7ac0d48effb98aa80b`（PR #30統合後main）。ビルド成果物: `oyo-portable-system-creator_0.6.2_all.deb`、SHA-256 `b37499e27c81d2094fe4ee348e3f429e432db4e7727458039c39bcb80bed9a43`。**これは1.0.0の最終成果物のハッシュではありません。** 1.0.0についてはrelease-tagのexact-headビルドと再検証を実施します。
+**非暗号化USBの検証**: PR #30統合後main `6e069a01f831846d06ccfb7ac0d48effb98aa80b` 由来の`oyo-portable-system-creator_0.6.2_all.deb`（SHA-256 `b37499e27c81d2094fe4ee348e3f429e432db4e7727458039c39bcb80bed9a43`）を利用しました。
+
+**LUKS2 USBの検証**: Draft PR #32のソースHEAD `14e2fcbc0132ab8070e623dd85075b69f59fc55a` からローカルでビルドした`oyo-portable-system-creator_1.0.0_all.deb`（SHA-256 `9da7227f979576b56efb736eab8ea832db6c8a627b574e5d5f620e0d8db78f66`）を導入し、作成・UEFI/Legacy BIOS起動・永続性を確認しました。**どちらのdebもv1.0.0正式タグの成果物ではありません。** 公開前にexact-tag CIで生成した成果物を別途照合します。
 
 | 検証項目 | 結果 | 範囲 |
 | --- | --- | --- |
-| Debianパッケージのビルド・導入 | PASS | Debian GNU/Linux 13.8 (trixie), x86_64 |
-| 専用Polkit認証とGUI起動 | PASS | Waylandセッション上のX11/XWayland互換経路 |
-| USB検出と非破壊診断 | PASS | Transcend TS128GESD310C, 119.2 GiB |
-| 非暗号化Portable USBのGUI作成 | PASS | GPT、ESP/FAT32、/boot/ext4、root/ext4 |
+| Debianパッケージのビルド・導入 | PASS | 0.6.2（PR #30統合後）とローカル1.0.0候補deb（SHA-256再確認、0.6.2→1.0.0更新） / Debian 13.8、x86_64 |
+| 専用Polkit認証とGUI起動 | PASS | 0.6.2（PR #30統合後）と1.0.0候補deb / Wayland上のX11/XWayland互換経路 |
+
+| USB検出と非破壊診断 | PASS | 0.6.2と1.0.0候補deb / Transcend TS128GESD310C, 119.2 GiB |
+| 非暗号化Portable USBのGUI作成 | PASS | PR #30統合後0.6.2ビルド / GPT、ESP/FAT32、/boot/ext4、root/ext4 |
 | 作成正常終了後のマウント・作業用一時ディレクトリ解放 | PASS | 今回のUSB作成正常系 |
-| 作成USBからのUEFI起動 | PASS | 同一テストPC、root=/dev/sdb4 (ext4, rw) |
-| ファイル保存後の再起動・データ保持 | PASS | 同一USB・同一テストPCで確認 |
+| 非暗号化USBからのUEFI起動 | PASS | PR #30統合後0.6.2ビルド / 同一テストPC、root=/dev/sdb4 (ext4, rw) |
+| 非暗号化USBでの再起動後のデータ保持 | PASS | PR #30統合後0.6.2ビルド / 同一USB・PC |
 | LUKS2 USB作成・暗号化マッパー解放 | PASS | 1.0.0候補deb、`/dev/sdb4`にLUKS Version 2、作成後マッパーinactive |
 | LUKS2 + UEFI起動 | PASS | 暗号化マッパー上のext4がroot。`cryptsetup status`でLUKS2と元USBを確認 |
 | LUKS2 rootの再起動後データ保持 | PASS | テスト文字列を保存し再起動後に同一内容を読取 |
