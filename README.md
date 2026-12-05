@@ -1,6 +1,6 @@
 # oyo-portable-system-creator
 
-**v1.0.0の検証範囲と既知の制限:** [リリースノート](docs/release-notes-v1.0.0.md)（正式公開前の審査用。対応範囲はリリース前に最終確定します）。
+**v1.0.0の検証範囲と既知の制限:** [リリースノート](docs/release-notes-v1.0.0.md)（正式公開前の審査用。残存リスクの責任者承認と公開判定は未完了です）。
 
 open.Yellow.os 専用の portable USB 作成ツールです（v1）。
 
@@ -23,11 +23,11 @@ src/bin/oyo-portable-system-creator
 - GPT + BIOS Boot Partition + EFI/FAT32 + /boot/ext4 + root/ext4
 - x86_64でのUEFI起動、Legacy BIOS起動
 
-LUKS2ではroot領域を暗号化します。ESPと独立した`/boot`は非暗号化です。v1.0.0の公開前に、LUKS2とLegacy BIOSの現行候補版での回帰実機試験を実施します。
+LUKS2ではroot領域を暗号化します。ESPと独立した`/boot`は非暗号化です。2026-12-05に、v1.0.0候補パッケージで作成したLUKS2 USBからのUEFI/Legacy BIOS起動とデータ保持を実機確認しました（[実機証跡](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7438223035)）。これは特定PC・USBでの確認であり、正式なタグ成果物の検証やすべての機種での動作保証ではありません。
 
 ## 後始末と制限
 
-通常のエラー経路では、取得・マウントしたリソースを追跡し、対象のマウント、swap、暗号 mapper が解放されたことを確認してから作業ディレクトリを削除します。強制的なウィンドウ終了やプロセス kill の後に復旧・後始末できることは保証しておらず、この問題は未解決です。電源断などによるプロセス外の中断も同様に復旧対象外です。
+通常のエラーやGUIの協調的キャンセル・通常の閉じる操作では、取得・マウントしたリソースを追跡し、対象のマウント、swap、暗号 mapper を解放して後始末を試みます。一方、SIGKILL、突然の電源断、管理対象プロセス群から脱出した子孫などによる異常終了後の自動復旧・完全な後始末は保証できません。再実行前には残存リソースを管理者が確認してください。
 
 ## USB 作成中のサスペンド抑止
 
