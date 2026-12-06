@@ -153,7 +153,7 @@ class DeviceService:
         result = self.runner.run(["findmnt", "-n", "-o", "SOURCE", "/"], check=True)
         root_source = result.stdout.strip()
         # findmnt appends a bracketed subvolume to some btrfs device sources.
-        root_device = re.sub(r"\\[[^]]*\\]$", "", root_source)
+        root_device = re.sub(r"\[[^]]*\]$", "", root_source)
         if not root_device.startswith("/dev/"):
             raise AppError.translated("E203", "error.system_disk_not_allowed")
 
