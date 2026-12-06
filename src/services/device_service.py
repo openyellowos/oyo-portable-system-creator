@@ -66,18 +66,41 @@ class DeviceService:
         root = Path(source_path)
         # These files are shipped by cryptsetup-initramfs on Debian 13.
         # Their presence is necessary, not a blanket bootability guarantee.
-        requirements = [
+        required_files = [
             "usr/share/initramfs-tools/hooks/cryptroot",
             "usr/share/initramfs-tools/scripts/local-top/cryptroot",
             "usr/share/initramfs-tools/conf-hooks.d/cryptsetup",
+            "usr/sbin/cryptsetup",
             "usr/sbin/update-initramfs",
         ]
-        missing = [part for part in requirements if not (root / part).is_file()]
-        if missing:
+        executable_files = {
+            "usr/share/initramfs-tools/hooks/cryptroot",
+            "usr/share/initramfs-tools/scripts/local-top/cryptroot",
+            "usr/sbin/cryptsetup",
+            "usr/sbin/update-initramfs",
+        }
+        problems: list[str] = []
+        for part in required_files:
+            path = root / part
+            if not path.is_file():
+                problems.append(f"missing {part}")
+                continue
+            if part not in executable_files:
+                continue
+            try:
+                mode = path.stat().st_mode
+            except OSError as exc:
+                problems.append(f"cannot inspect {part}: {exc}")
+                continue
+            # Check the stored mode, not os.access(): a source root mounted
+            # noexec must not be rejected when the copied target will be exec.
+            if not stat.S_IMODE(mode) & 0o111:
+                problems.append(f"not executable {part}")
+        if problems:
             raise AppError.translated(
                 "E122",
-                "error.required_commands_missing",
-                commands=", ".join(f"source:{part}" for part in missing),
+                "error.encrypted_source_unsupported",
+                problems="; ".join(problems),
             )
 
     def list_target_devices(self) -> list[dict]:
