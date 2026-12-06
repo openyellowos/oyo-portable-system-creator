@@ -1,6 +1,6 @@
 # oyo-portable-system-creator
 
-**v1.0.0の検証範囲と既知の制限:** [リリースノート](docs/release-notes-v1.0.0.md)（正式公開前の審査用。残存リスクの責任者承認と公開判定は未完了です）。
+**v1.0.0の検証範囲と既知の制限:** [リリースノート](docs/release-notes-v1.0.0.md)（正式公開前の審査用。#10・#11・#28の残存リスクは[責任者受容済み](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7455665897)ですが、独立レビューと公開判定は未完了です）。
 
 open.Yellow.os 専用の portable USB 作成ツールです（v1）。
 
