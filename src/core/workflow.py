@@ -60,6 +60,10 @@ class Workflow:
             state.metadata["_target_device_identity"] = identity_reader(state.target_device)
         source_path = self.copy_service.resolve_source(state.mode, state.source_device)
         state.metadata["source_path"] = source_path
+        if encryption_enabled:
+            # The source root, not just this host, must contain cryptroot
+            # integration; it becomes the target root after rsync.
+            self.device_service.check_encrypted_source_support(source_path)
         copy_bytes = self.copy_service.estimate_copy_bytes(source_path, state.mode)
         state.metadata["copy_bytes"] = copy_bytes
         state.used_bytes = copy_bytes
