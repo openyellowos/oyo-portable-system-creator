@@ -1,6 +1,6 @@
 # oyo-portable-system-creator
 
-**v1.0.0の検証範囲と既知の制限:** [リリースノート](docs/release-notes-v1.0.0.md)（正式公開前の審査用。#10・#11・#28の残存リスクは[責任者受容済み](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7455665897)ですが、独立レビューと公開判定は未完了です）。
+**v1.0.0の検証範囲と既知の制限:** [リリースノート](docs/release-notes-v1.0.0.md)。#10・#11・#28の残存リスクは[責任者受容済み](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7455665897)です。
 
 open.Yellow.os 専用の portable USB 作成ツールです（v1）。
 
@@ -10,6 +10,8 @@ open.Yellow.os 専用の portable USB 作成ツールです（v1）。
 python3 -m src.main create --target /dev/sdX --yes --force
 python3 -m src.main backup --source /mnt/src-root --target /dev/sdY --yes --force
 ```
+
+`backup` は既存のportable USBを別のUSBへ複製する実験的機能です。v1.0.0では実機E2Eが未完了であり、正式サポート範囲には含めません（[Issue #31](https://github.com/openyellowos/oyo-portable-system-creator/issues/31)）。
 
 ## GUI
 
@@ -21,7 +23,7 @@ src/bin/oyo-portable-system-creator
 - open.Yellow.os
 - USB上のext4 root（非暗号化、または本アプリが作成するLUKS2暗号化root）
 - GPT + BIOS Boot Partition + EFI/FAT32 + /boot/ext4 + root/ext4
-- x86_64でのUEFI起動、Legacy BIOS起動
+- x86_64でのUEFI起動、Legacy BIOS起動（非暗号化rootのLegacy BIOSはv0.6.2実績のみ）
 
 LUKS2ではroot領域を暗号化します。ESPと独立した`/boot`は非暗号化です。2026-12-05に、v1.0.0候補パッケージで作成したLUKS2 USBからのUEFI/Legacy BIOS起動とデータ保持を実機確認しました（[実機証跡](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7438223035)）。これは特定PC・USBでの確認であり、正式なタグ成果物の検証やすべての機種での動作保証ではありません。
 

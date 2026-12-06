@@ -4,7 +4,7 @@
 
 open.Yellow.os Portable System Creator の最初の正式安定版です。目的は、対象USBにPortable Systemを作成し、そのUSBから起動して利用できることです。**正式サポート対象には非暗号化・LUKS2暗号化root、UEFI・Legacy BIOS起動を含めます。** ただし、実機検証の対象バージョンと範囲は下記で区別します。
 
-この文書はv1.0.0の**リリース準備・最終審査用**です。本文中の検証結果は明記した実機構成とコミットに限定します。Gitタグ・GitHub Releaseの作成や公開を意味しません。
+この文書はv1.0.0の**検証範囲を記録したもの**です。本文中の検証結果は明記した実機構成とコミットに限定します。Gitタグ・GitHub Releaseの作成や公開を意味しません。
 
 ## v0.6.2からの主な改善
 
@@ -22,19 +22,18 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 - **UEFIおよびLegacy BIOS起動（x86_64）**。GPT上にBIOS Boot PartitionとEFI System Partitionを用意し、GRUBの`i386-pc`と`x86_64-efi`の両起動方式に対応します。
 - GUIからのUSB診断・作成と通常の安全停止/クリーンアップ。ホストやUSBの全構成での動作保証とは異なります。
 
-製品責任者による2026-12-03の追加入力では、**公開済み`v0.6.2`でLUKSおよびLegacy BIOS起動に成功した実績がある**とのことです。さらに2026-12-05、Draft PR #32のHEAD `14e2fcbc0132ab8070e623dd85075b69f59fc55a` から作成したローカル`1.0.0` Debianパッケージを用い、**LUKS2暗号化USBの作成・UEFI/Legacy BIOS両方式での実起動・両起動方式を跨いだ保存データの可読性**を確認しました。これらは同一テストUSB・PC上の実機証跡であり、未作成の`v1.0.0` Gitタグからの公式成果物テストではありません。
+製品責任者による2026-12-03の追加入力では、**公開済み`v0.6.2`でLUKSおよびLegacy BIOS起動に成功した実績がある**とのことです。さらに2026-12-05、Draft PR #32の検証時コミット `14e2fcbc0132ab8070e623dd85075b69f59fc55a` から作成したローカル`1.0.0` Debianパッケージを用い、**LUKS2暗号化USBの作成・UEFI/Legacy BIOS両方式での実起動・両起動方式を跨いだ保存データの可読性**を確認しました。これらは同一テストUSB・PC上の実機証跡であり、未作成の`v1.0.0` Gitタグからの公式成果物テストではありません。
 
 ## 実機確認済みの動作
 
 **非暗号化USBの検証**: PR #30統合後main `6e069a01f831846d06ccfb7ac0d48effb98aa80b` 由来の`oyo-portable-system-creator_0.6.2_all.deb`（SHA-256 `b37499e27c81d2094fe4ee348e3f429e432db4e7727458039c39bcb80bed9a43`）を利用しました。
 
-**LUKS2 USBの検証**: Draft PR #32のソースHEAD `14e2fcbc0132ab8070e623dd85075b69f59fc55a` からローカルでビルドした`oyo-portable-system-creator_1.0.0_all.deb`（SHA-256 `9da7227f979576b56efb736eab8ea832db6c8a627b574e5d5f620e0d8db78f66`）を導入し、作成・UEFI/Legacy BIOS起動・永続性を確認しました。**どちらのdebもv1.0.0正式タグの成果物ではありません。** 公開前にexact-tag CIで生成した成果物を別途照合します。
+**LUKS2 USBの検証**: Draft PR #32の検証時コミット `14e2fcbc0132ab8070e623dd85075b69f59fc55a` からローカルでビルドした`oyo-portable-system-creator_1.0.0_all.deb`（SHA-256 `9da7227f979576b56efb736eab8ea832db6c8a627b574e5d5f620e0d8db78f66`）を導入し、作成・UEFI/Legacy BIOS起動・永続性を確認しました。**どちらのdebもv1.0.0正式タグの成果物ではありません。** 公開前にexact-tag CIで生成した成果物を別途照合します。
 
 | 検証項目 | 結果 | 範囲 |
 | --- | --- | --- |
 | Debianパッケージのビルド・導入 | PASS | 0.6.2（PR #30統合後）とローカル1.0.0候補deb（SHA-256再確認、0.6.2→1.0.0更新） / Debian 13.8、x86_64 |
 | 専用Polkit認証とGUI起動 | PASS | 0.6.2（PR #30統合後）と1.0.0候補deb / Wayland上のX11/XWayland互換経路 |
-
 | USB検出と非破壊診断 | PASS | 0.6.2と1.0.0候補deb / Transcend TS128GESD310C, 119.2 GiB |
 | 非暗号化Portable USBのGUI作成 | PASS | PR #30統合後0.6.2ビルド / GPT、ESP/FAT32、/boot/ext4、root/ext4 |
 | 作成正常終了後のマウント・作業用一時ディレクトリ解放 | PASS | 今回のUSB作成正常系 |
@@ -56,7 +55,7 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 - root GUIはX11/XWayland互換経路を利用します。D-Bus、XDG_RUNTIME_DIR、Qtスタイル関連の警告が観測されることがありますが、今回の実機シナリオでは主要機能の障害は確認されませんでした。すべての表示環境やテーマ追従を保証するものではありません（[#28](https://github.com/openyellowos/oyo-portable-system-creator/issues/28)）。
 - **現行候補での実機確認範囲**: 非暗号化USBのUEFI起動、LUKS2暗号化USBのUEFI/Legacy BIOS起動、暗号化root上のデータ永続性を確認済み。一方、非暗号化USBのLegacy BIOS起動は`v0.6.2`での過去実績のみです。CLI backup、X11のみの別環境、inactive/remoteセッションのPolkit動作、正式なopen.Yellow.osリリースイメージ全体でのエンドツーエンド試験は今回未完了です。全機種互換・強制電源断時の復旧を保証するものではありません。
 
-## 公開前の必須ゲート
+## リリース時の必須ゲート（記録）
 
 [リリース追跡Issue #31](https://github.com/openyellowos/oyo-portable-system-creator/issues/31)に従い、次を満たすまでタグ作成・公開を行わないでください。
 
