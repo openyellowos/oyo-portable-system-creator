@@ -58,29 +58,30 @@ class DeviceService:
 
     def list_target_devices(self) -> list[dict]:
         result = self.runner.run(
-            ["lsblk", "--json", "-b", "-o", "NAME,PATH,TYPE,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL"],
+            ["lsblk", "--json", "-b", "-o", "NAME,PATH,TYPE,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL,SERIAL"],
             check=True,
         )
         data = json.loads(result.stdout)
         devices = []
-        root_disk = self._root_disk_path()
+        root_disks = self._root_disk_paths()
         for item in data.get("blockdevices", []):
             if item.get("type") != "disk":
                 continue
             path = item.get("path") or f"/dev/{item['name']}"
-            if path == root_disk:
+            if path in root_disks:
                 continue
-            removable = bool(item.get("rm")) or bool(item.get("hotplug")) or item.get("tran") == "usb"
-            if removable:
+            # A hot-plug SATA disk or removable internal card is not a USB
+            # drive. Neither RM nor HOTPLUG is proof of USB transport.
+            if str(item.get("tran") or "").lower() == "usb":
                 devices.append(item)
         return devices
 
     def validate_target_device(self, target_device: str) -> None:
+        root_disks = self._root_disk_paths()
+        if target_device in root_disks:
+            raise AppError.translated("E203", "error.system_disk_not_allowed")
         candidates = self.list_target_devices()
         candidate_paths = {(d.get("path") or f"/dev/{d['name']}") for d in candidates}
-        root_disk = self._root_disk_path()
-        if target_device == root_disk:
-            raise AppError.translated("E203", "error.system_disk_not_allowed")
         if target_device not in candidate_paths:
             raise AppError.translated("E201", "error.invalid_target_device")
 
@@ -141,21 +142,34 @@ class DeviceService:
                 return int(item.get("size") or 0)
         raise AppError.translated("E201", "error.target_device_not_found", target_device=target_device)
 
-    def _root_disk_path(self) -> str:
+    def _root_disk_paths(self) -> set[str]:
+        """Resolve the mounted root through dm/LUKS/LVM to physical disks.
+
+        A direct string comparison with findmnt SOURCE is unsafe for btrfs
+        subvolumes (e.g. /dev/sda2[/@]) and /dev/mapper roots. When the root
+        ancestry cannot be established, refuse to list or validate targets
+        rather than risking a destructive operation.
+        """
         result = self.runner.run(["findmnt", "-n", "-o", "SOURCE", "/"], check=True)
         root_source = result.stdout.strip()
-        if root_source.startswith("/dev/"):
-            parent = self.runner.run(["lsblk", "-n", "-o", "PKNAME", root_source], check=False).stdout.strip()
-            if parent:
-                return f"/dev/{parent}"
-            # Fallback for environments where PKNAME is unavailable.
-            if re.match(r"^/dev/(nvme\dn\d+)p\d+$", root_source):
-                return re.sub(r"p\d+$", "", root_source)
-            if re.match(r"^/dev/(mmcblk\d+)p\d+$", root_source):
-                return re.sub(r"p\d+$", "", root_source)
-            if root_source[-1].isdigit():
-                return root_source.rstrip("0123456789")
-        return root_source
+        # findmnt appends a bracketed subvolume to some btrfs device sources.
+        root_device = re.sub(r"\\[[^]]*\\]$", "", root_source)
+        if not root_device.startswith("/dev/"):
+            raise AppError.translated("E203", "error.system_disk_not_allowed")
+
+        result = self.runner.run(
+            ["lsblk", "--inverse", "--raw", "--noheadings", "--paths",
+             "--output", "PATH,TYPE", root_device],
+            check=True,
+        )
+        disks: set[str] = set()
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if len(fields) == 2 and fields[1] == "disk" and fields[0].startswith("/dev/"):
+                disks.add(fields[0])
+        if not disks:
+            raise AppError.translated("E203", "error.system_disk_not_allowed")
+        return disks
 
     @staticmethod
     def _format_gib(size_bytes: int) -> str:
