@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+import json
 import stat
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -79,6 +80,94 @@ class DeviceServiceTests(unittest.TestCase):
 
                 self.assertEqual(raised.exception.code, "E122")
                 self.assertEqual(raised.exception.message_params["commands"], missing_command)
+
+
+class TargetSelectionSafetyTests(unittest.TestCase):
+    @staticmethod
+    def make_service(source: str, ancestry: str, disks: list[dict]) -> DeviceService:
+        class Runner:
+            def run(self, command: list[str], check: bool = True):
+                if command[:2] == ["findmnt", "-n"]:
+                    return SimpleNamespace(stdout=source + "\\n")
+                if command[:2] == ["lsblk", "--inverse"]:
+                    return SimpleNamespace(stdout=ancestry)
+                if command[:2] == ["lsblk", "--json"]:
+                    return SimpleNamespace(stdout=json.dumps({"blockdevices": disks}))
+                raise AssertionError(f"unexpected command: {command}")
+
+        return DeviceService(Runner(), DummyLogger())  # type: ignore[arg-type]
+
+    def test_btrfs_root_excludes_system_disk_and_internal_hotplug(self) -> None:
+        disks = [
+            {"name": "sda", "path": "/dev/sda", "type": "disk",
+             "tran": "sata", "hotplug": 1, "rm": 0},
+            {"name": "sdc", "path": "/dev/sdc", "type": "disk",
+             "tran": "sata", "hotplug": 1, "rm": 1},
+            {"name": "sdb", "path": "/dev/sdb", "type": "disk",
+             "tran": "usb", "hotplug": 0, "rm": 0, "serial": "TESTUSB"},
+        ]
+        service = self.make_service(
+            "/dev/sda2[/@]",
+            "/dev/sda2 part\\n/dev/sda disk\\n",
+            disks,
+        )
+        self.assertEqual([x["path"] for x in service.list_target_devices()], ["/dev/sdb"])
+        with self.assertRaises(AppError) as root_error:
+            service.validate_target_device("/dev/sda")
+        self.assertEqual(root_error.exception.code, "E203")
+        with self.assertRaises(AppError) as internal_error:
+            service.validate_target_device("/dev/sdc")
+        self.assertEqual(internal_error.exception.code, "E201")
+        service.validate_target_device("/dev/sdb")
+
+    def test_luks_root_on_usb_is_rejected_and_other_usb_is_allowed(self) -> None:
+        disks = [
+            {"name": "sda", "path": "/dev/sda", "type": "disk", "tran": "usb"},
+            {"name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "usb"},
+        ]
+        service = self.make_service(
+            "/dev/mapper/oyoport-cryptroot",
+            "/dev/mapper/oyoport-cryptroot crypt\\n/dev/sda4 part\\n/dev/sda disk\\n",
+            disks,
+        )
+        self.assertEqual([x["path"] for x in service.list_target_devices()], ["/dev/sdb"])
+        with self.assertRaises(AppError) as raised:
+            service.validate_target_device("/dev/sda")
+        self.assertEqual(raised.exception.code, "E203")
+
+    def test_lvm_on_nvme_and_multidisk_roots_exclude_all_ancestors(self) -> None:
+        disks = [
+            {"name": "nvme0n1", "path": "/dev/nvme0n1", "type": "disk", "tran": "nvme"},
+            {"name": "sda", "path": "/dev/sda", "type": "disk", "tran": "usb"},
+            {"name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "usb"},
+        ]
+        service = self.make_service(
+            "/dev/mapper/vg-root",
+            "/dev/mapper/vg-root lvm\\n/dev/nvme0n1p2 part\\n"
+            "/dev/nvme0n1 disk\\n/dev/sda2 part\\n/dev/sda disk\\n",
+            disks,
+        )
+        self.assertEqual([x["path"] for x in service.list_target_devices()], ["/dev/sdb"])
+
+    def test_unknown_root_fails_closed(self) -> None:
+        disks = [{"name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "usb"}]
+        for source, ancestry in (("overlay", ""), ("/dev/mapper/unknown", "mapper crypt\\n")):
+            with self.subTest(source=source):
+                service = self.make_service(source, ancestry, disks)
+                with self.assertRaises(AppError) as raised:
+                    service.list_target_devices()
+                self.assertEqual(raised.exception.code, "E203")
+                with self.assertRaises(AppError):
+                    service.validate_target_device("/dev/sdb")
+
+    def test_unknown_transport_is_not_considered_usb(self) -> None:
+        disks = [
+            {"name": "sdb", "path": "/dev/sdb", "type": "disk",
+             "tran": None, "hotplug": 1, "rm": 1},
+        ]
+        service = self.make_service("/dev/sda2", "/dev/sda2 part\\n/dev/sda disk\\n", disks)
+        self.assertEqual(service.list_target_devices(), [])
+
 
 
 if __name__ == "__main__":
