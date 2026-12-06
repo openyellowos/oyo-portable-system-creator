@@ -6,6 +6,12 @@ oyo-portable-system-creator (1.0.0) unstable; urgency=medium
   * GUI/CLIの起動・診断・USBコピー進捗とDebianパッケージを整備。
   * 排他制御、GUIキャンセル、残存マウント・swap・暗号化
     リソースの検出、破壊的操作前の安全停止を強化。
+  * USB対象をUSB transportに限定し、btrfsマルチデバイスを含む
+    ルート物理ディスクを候補から除外。解決不能時はE203で停止。
+  * CLIのcreate/backupに--yesを必須化し、--forceは非推奨の
+    互換オプションとして安全検査を迂回しない。
+  * LUKS2作成前にコピー元のcryptsetup/initramfs統合を検査し、
+    不足時はE122で停止。
   * systemd-logindのsleep/idle inhibitorで作成中の
     通常のサスペンドを抑止し、処理終了時に解放。
   * 固定パスの専用Polkit helper/actionによるGUI認証を整備。

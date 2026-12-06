@@ -12,6 +12,9 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 - GUIの協調的キャンセル・閉じる操作と、外部コマンド群の管理を改善。
 - CLI/GUI共通の実行排他（E124）を導入。
 - 作業用マウント、対象USBのマウント・swap・cryptなどの残存リソースを検出し、不明な状態では破壊的な書き込み前に安全停止（E125）。不明なマウントは自動解除しない。
+- USB書き込み対象をUSB transportに限定し、btrfsマルチデバイスを含むルート物理ディスクを候補から除外。解決できない場合はE203で安全停止。
+- CLIの`create`/`backup`に`--yes`を必須化。`--force`は非推奨で、デバイス・マウント・暗号化の安全検査を迂回しない。
+- LUKS2作成前にコピー元のcryptsetup/initramfs統合を検査し、不足時はE122で停止。
 - 処理中と後始末を含む期間にsystemd-logindのsleep/idle inhibitorを取得・解放。
 - GUIの権限昇格を専用Polkit actionと固定インストール先のhelperに限定。
 - Debianパッケージの依存関係・検証、タグに固定したリリース候補CIとSHA-256照合を整備。GitHub Releaseの公開は自動化しない。
