@@ -201,6 +201,27 @@ class DeviceService:
         if not names:
             raise self._root_unresolved("btrfs reports no member devices")
 
+        devinfo = self.btrfs_sysfs_root / fsid / "devinfo"
+        try:
+            missing_flags = sorted(devinfo.glob("*/missing"))
+        except OSError as exc:
+            raise self._root_unresolved(
+                f"btrfs device metadata is unavailable: {exc}"
+            ) from exc
+        if not missing_flags:
+            raise self._root_unresolved("btrfs device metadata is unavailable")
+        for flag in missing_flags:
+            try:
+                value = flag.read_text(encoding="ascii").strip()
+            except OSError as exc:
+                raise self._root_unresolved(
+                    f"could not inspect btrfs member state: {exc}"
+                ) from exc
+            if value != "0":
+                raise self._root_unresolved(
+                    f"btrfs member is missing: {flag.parent.name}"
+                )
+
         disks: set[str] = set()
         for name in names:
             if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in {".", ".."}:

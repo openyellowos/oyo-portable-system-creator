@@ -95,6 +95,7 @@ class TargetSelectionSafetyTests(unittest.TestCase):
         *,
         btrfs_members: list[str] | None = None,
         dev_members: list[str] | None = None,
+        missing_members: list[str] | None = None,
     ) -> DeviceService:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -109,6 +110,14 @@ class TargetSelectionSafetyTests(unittest.TestCase):
                 (devices_dir / member).write_text("", encoding="ascii")
             for member in dev_members if dev_members is not None else btrfs_members:
                 (dev / member).write_text("", encoding="ascii")
+            devinfo = sysfs / self.FSID / "devinfo"
+            (devinfo / "1").mkdir(parents=True)
+            (devinfo / "1" / "missing").write_text("0", encoding="ascii")
+            for index, _member in enumerate(missing_members or [], start=2):
+                (devinfo / str(index)).mkdir()
+                (devinfo / str(index) / "missing").write_text(
+                    "1", encoding="ascii"
+                )
 
         class Runner:
             def run(self, command: list[str], check: bool = True):
@@ -190,6 +199,20 @@ class TargetSelectionSafetyTests(unittest.TestCase):
         with self.assertRaises(AppError) as validate_raised:
             service.validate_target_device("/dev/sdc")
         self.assertEqual(validate_raised.exception.code, "E203")
+
+    def test_btrfs_degraded_missing_member_fails_closed(self) -> None:
+        disks = [{"name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb"}]
+        service = self.make_service(
+            self.btrfs_line(),
+            {"sda2": "/dev/sda2 part\n/dev/sda disk\n"},
+            disks,
+            btrfs_members=["sda2"],
+            missing_members=["sdb2"],
+        )
+        with self.assertRaises(AppError) as raised:
+            service.list_target_devices()
+        self.assertEqual(raised.exception.code, "E203")
+        self.assertIn("btrfs member is missing", str(raised.exception))
 
     def test_btrfs_missing_or_empty_device_list_fails_closed(self) -> None:
         disks = [{"name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb"}]
