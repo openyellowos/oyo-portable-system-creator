@@ -37,9 +37,18 @@ ENCRYPTION_REQUIRED_COMMANDS = [
 
 
 class DeviceService:
-    def __init__(self, runner: CommandRunner, logger: AppLogger) -> None:
+    def __init__(
+        self,
+        runner: CommandRunner,
+        logger: AppLogger,
+        *,
+        btrfs_sysfs_root: Path | None = None,
+        dev_root: Path | None = None,
+    ) -> None:
         self.runner = runner
         self.logger = logger
+        self.btrfs_sysfs_root = btrfs_sysfs_root or Path("/sys/fs/btrfs")
+        self.dev_root = dev_root or Path("/dev")
 
     def check_os(self) -> None:
         return None
@@ -143,32 +152,84 @@ class DeviceService:
         raise AppError.translated("E201", "error.target_device_not_found", target_device=target_device)
 
     def _root_disk_paths(self) -> set[str]:
-        """Resolve the mounted root through dm/LUKS/LVM to physical disks.
+        """Resolve the mounted root to every physical disk it depends on.
 
-        A direct string comparison with findmnt SOURCE is unsafe for btrfs
-        subvolumes (e.g. /dev/sda2[/@]) and /dev/mapper roots. When the root
-        ancestry cannot be established, refuse to list or validate targets
-        rather than risking a destructive operation.
+        btrfs can span multiple devices without a block-layer parent
+        relationship. In addition to the block ancestry, use the kernel's
+        btrfs FSID device list so every member disk is excluded. When any
+        member cannot be resolved, fail closed instead of guessing.
         """
-        result = self.runner.run(["findmnt", "-n", "-o", "SOURCE", "/"], check=True)
-        root_source = result.stdout.strip()
+        result = self.runner.run(
+            ["findmnt", "-n", "-o", "SOURCE,FSTYPE,UUID", "/"],
+            check=False,
+        )
+        if getattr(result, "returncode", 0) != 0:
+            raise self._root_unresolved("could not inspect the mounted root")
+        fields = (result.stdout or "").strip().rsplit(None, 2)
+        if len(fields) != 3:
+            raise self._root_unresolved("unexpected findmnt output")
+        root_source, fstype, fs_uuid = fields
         # findmnt appends a bracketed subvolume to some btrfs device sources.
         root_device = re.sub(r"\[[^]]*\]$", "", root_source)
         if not root_device.startswith("/dev/"):
-            raise AppError.translated("E203", "error.system_disk_not_allowed")
+            raise self._root_unresolved("the mounted root is not a block device")
 
+        if fstype.strip().lower() == "btrfs":
+            return self._btrfs_root_disk_paths(fs_uuid)
+        return self._block_ancestor_disks(Path(root_device))
+
+    @staticmethod
+    def _root_unresolved(reason: str) -> AppError:
+        return AppError.translated(
+            "E203", "error.root_device_unresolved", reason=reason
+        )
+
+    def _btrfs_root_disk_paths(self, fs_uuid: str) -> set[str]:
+        fsid = fs_uuid.strip().lower()
+        if not re.fullmatch(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+            fsid,
+        ):
+            raise self._root_unresolved("btrfs FSID is unavailable or invalid")
+        devices_dir = self.btrfs_sysfs_root / fsid / "devices"
+        try:
+            names = sorted(entry.name for entry in devices_dir.iterdir())
+        except OSError as exc:
+            raise self._root_unresolved(
+                f"btrfs device list is unavailable: {exc}"
+            ) from exc
+        if not names:
+            raise self._root_unresolved("btrfs reports no member devices")
+
+        disks: set[str] = set()
+        for name in names:
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in {".", ".."}:
+                raise self._root_unresolved(f"unsafe btrfs member name: {name}")
+            member = self.dev_root / name
+            if not member.exists():
+                raise self._root_unresolved(f"btrfs member is not present: {member}")
+            disks.update(self._block_ancestor_disks(member))
+        if not disks:
+            raise self._root_unresolved("btrfs member disks could not be resolved")
+        return disks
+
+    def _block_ancestor_disks(self, device: Path) -> set[str]:
         result = self.runner.run(
             ["lsblk", "--inverse", "--raw", "--noheadings", "--paths",
-             "--output", "PATH,TYPE", root_device],
-            check=True,
+             "--output", "PATH,TYPE", str(device)],
+            check=False,
         )
+        if getattr(result, "returncode", 0) != 0:
+            raise self._root_unresolved(
+                f"could not inspect block ancestry for {device}"
+            )
         disks: set[str] = set()
-        for line in result.stdout.splitlines():
+        for line in (result.stdout or "").splitlines():
             fields = line.split()
             if len(fields) == 2 and fields[1] == "disk" and fields[0].startswith("/dev/"):
                 disks.add(fields[0])
         if not disks:
-            raise AppError.translated("E203", "error.system_disk_not_allowed")
+            raise self._root_unresolved(f"no physical disk found for {device}")
         return disks
 
     @staticmethod
