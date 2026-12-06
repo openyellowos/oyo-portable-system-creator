@@ -97,6 +97,9 @@ class Workflow:
             try:
                 self._check_cancelled()
                 target_identity = state.metadata.get("_target_device_identity")
+                # Recheck USB transport and the mounted root's physical disks
+                # immediately before the destructive device operation.
+                self.device_service.validate_target_device(state.target_device or "")
                 self._assert_no_target_residuals(state.target_device or "", target_identity)
                 self._update_progress(state, 20, self.translate("workflow.partition.create"))
                 efi, boot, root = self.partition_service.prepare_device(
