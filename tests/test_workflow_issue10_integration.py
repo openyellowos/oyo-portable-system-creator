@@ -52,6 +52,9 @@ class DummyDeviceService:
     def check_required_commands(self, *, encryption_enabled: bool = False) -> None:
         return None
 
+    def check_encrypted_source_support(self, source_path: str) -> None:
+        return None
+
     def validate_target_device(self, target_device: str) -> None:
         return None
 
