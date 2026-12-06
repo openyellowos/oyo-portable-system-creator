@@ -11,8 +11,6 @@ python3 -m src.main create --target /dev/sdX --yes --force
 python3 -m src.main backup --source /mnt/src-root --target /dev/sdY --yes --force
 ```
 
-`backup` は既存のportable USBを別のUSBへ複製する実験的機能です。v1.0.0では実機E2Eが未完了であり、正式サポート範囲には含めません（[Issue #31](https://github.com/openyellowos/oyo-portable-system-creator/issues/31)）。
-
 ## GUI
 
 ```bash
@@ -41,6 +39,7 @@ USB 作成処理では systemd-logind の `sleep` / `idle` inhibitor を取得�
 - 一般 Debian/Ubuntu
 - 復元/修復
 - LVM・mdraid、および本アプリが作成するLUKS2以外の任意のdm-crypt構成の移行・復旧
+- CLI `backup` の実機E2E（実験的機能。v1.0.0の正式サポート範囲外。[Issue #31](https://github.com/openyellowos/oyo-portable-system-creator/issues/31)）
 
 ## テスト
 
