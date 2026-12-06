@@ -56,6 +56,12 @@ def build_parser() -> argparse.ArgumentParser:
 def run_cli(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.force:
+        print(
+            "Warning: --force is deprecated; it does not bypass device checks "
+            "or the --yes requirement.",
+            file=sys.stderr,
+        )
     if not args.dry_run and not args.yes:
         print(
             "Refusing destructive operation without --yes. "
@@ -64,12 +70,6 @@ def run_cli(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    if args.force:
-        print(
-            "Warning: --force is deprecated; it does not bypass device checks "
-            "or the --yes requirement.",
-            file=sys.stderr,
-        )
     controller = build_controller(verbose=args.verbose)
     state = ExecutionState(
         mode=args.command,

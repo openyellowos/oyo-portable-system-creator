@@ -26,9 +26,10 @@ Without `--yes`, both non-dry-run `create` and `backup` exit with status
 terminal confirmation is implemented.
 
 `--force` is retained solely for compatibility with older commands. It
-produces a deprecation warning, does not substitute for `--yes`, and does
-not disable target-device, root-device, mount, swap, crypt mapper, identity,
-or other safety checks. Do not rely on `--force` for any recovery operation.
+produces a deprecation warning and is still refused unless `--yes` is also
+present. It does not substitute for `--yes` and does not disable
+target-device, root-device, mount, swap, crypt mapper, identity, or other
+safety checks. Do not rely on `--force` for any recovery operation.
 
 The device path may change across reboots. Never infer an intended USB solely
 from a remembered `/dev/sdX` path. Do not attempt a destructive operation

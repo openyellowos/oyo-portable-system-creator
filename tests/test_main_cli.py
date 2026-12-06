@@ -57,9 +57,11 @@ class CliDestructiveConfirmationTests(unittest.TestCase):
 
     def test_force_alone_does_not_bypass_yes_gate(self) -> None:
         with patch("src.main.build_controller") as build_controller:
-            with contextlib.redirect_stderr(io.StringIO()):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
                 result = run_cli(["create", "--target", "/dev/sdz", "--force"])
         self.assertEqual(result, 2)
+        self.assertIn("deprecated", err.getvalue())
+        self.assertIn("erases ALL DATA", err.getvalue())
         build_controller.assert_not_called()
 
     def test_yes_enables_controller_but_preserves_all_workflow_safety_checks(self) -> None:
