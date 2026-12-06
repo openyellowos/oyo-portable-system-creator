@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import unittest
 import stat
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -49,6 +51,39 @@ class DeviceServiceTests(unittest.TestCase):
 
     def test_check_os_does_not_require_openyellow(self) -> None:
         self.service.check_os()
+
+
+    def test_encrypted_source_preflight_fails_when_cryptroot_hook_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "usr/sbin").mkdir(parents=True)
+            (root / "usr/sbin/update-initramfs").write_text("stub")
+            with self.assertRaises(AppError) as raised:
+                self.service.check_encrypted_source_support(str(root))
+            self.assertEqual(raised.exception.code, "E122")
+            self.assertIn(
+                "source:usr/share/initramfs-tools/hooks/cryptroot",
+                raised.exception.message_params["commands"],
+            )
+
+    def test_encrypted_source_preflight_accepts_complete_debian_hook_layout(self) -> None:
+        required = [
+            "usr/share/initramfs-tools/hooks/cryptroot",
+            "usr/share/initramfs-tools/scripts/local-top/cryptroot",
+            "usr/share/initramfs-tools/conf-hooks.d/cryptsetup",
+            "usr/sbin/update-initramfs",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for relative in required:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#! /bin/sh\\n")
+            self.service.check_encrypted_source_support(str(root))
+            (root / required[1]).unlink()
+            with self.assertRaises(AppError) as raised:
+                self.service.check_encrypted_source_support(str(root))
+            self.assertEqual(raised.exception.code, "E122")
 
     def test_target_device_identity_captures_block_number_and_diskseq(self) -> None:
         with patch("src.services.device_service.os.stat", return_value=SimpleNamespace(
