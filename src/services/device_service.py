@@ -56,6 +56,30 @@ class DeviceService:
         if missing:
             raise AppError.translated("E122", "error.required_commands_missing", commands=", ".join(missing))
 
+    def check_encrypted_source_support(self, source_path: str) -> None:
+        """Require Debian 13 cryptsetup/initramfs integration in the source root.
+
+        Host package dependencies do not guarantee that the source system,
+        which is copied into the target, can unlock a LUKS2 root at boot.
+        Perform this read-only check before partitioning the USB device.
+        """
+        root = Path(source_path)
+        # These files are shipped by cryptsetup-initramfs on Debian 13.
+        # Their presence is necessary, not a blanket bootability guarantee.
+        requirements = [
+            "usr/share/initramfs-tools/hooks/cryptroot",
+            "usr/share/initramfs-tools/scripts/local-top/cryptroot",
+            "usr/share/initramfs-tools/conf-hooks.d/cryptsetup",
+            "usr/sbin/update-initramfs",
+        ]
+        missing = [part for part in requirements if not (root / part).is_file()]
+        if missing:
+            raise AppError.translated(
+                "E122",
+                "error.required_commands_missing",
+                commands=", ".join(f"source:{part}" for part in missing),
+            )
+
     def list_target_devices(self) -> list[dict]:
         result = self.runner.run(
             ["lsblk", "--json", "-b", "-o", "NAME,PATH,TYPE,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL"],
