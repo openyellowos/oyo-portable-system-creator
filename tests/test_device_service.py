@@ -88,7 +88,7 @@ class TargetSelectionSafetyTests(unittest.TestCase):
         class Runner:
             def run(self, command: list[str], check: bool = True):
                 if command[:2] == ["findmnt", "-n"]:
-                    return SimpleNamespace(stdout=source + "\\n")
+                    return SimpleNamespace(stdout=source + "\n")
                 if command[:2] == ["lsblk", "--inverse"]:
                     return SimpleNamespace(stdout=ancestry)
                 if command[:2] == ["lsblk", "--json"]:
@@ -108,7 +108,7 @@ class TargetSelectionSafetyTests(unittest.TestCase):
         ]
         service = self.make_service(
             "/dev/sda2[/@]",
-            "/dev/sda2 part\\n/dev/sda disk\\n",
+            "/dev/sda2 part\n/dev/sda disk\n",
             disks,
         )
         self.assertEqual([x["path"] for x in service.list_target_devices()], ["/dev/sdb"])
@@ -127,7 +127,7 @@ class TargetSelectionSafetyTests(unittest.TestCase):
         ]
         service = self.make_service(
             "/dev/mapper/oyoport-cryptroot",
-            "/dev/mapper/oyoport-cryptroot crypt\\n/dev/sda4 part\\n/dev/sda disk\\n",
+            "/dev/mapper/oyoport-cryptroot crypt\n/dev/sda4 part\n/dev/sda disk\n",
             disks,
         )
         self.assertEqual([x["path"] for x in service.list_target_devices()], ["/dev/sdb"])
@@ -143,15 +143,15 @@ class TargetSelectionSafetyTests(unittest.TestCase):
         ]
         service = self.make_service(
             "/dev/mapper/vg-root",
-            "/dev/mapper/vg-root lvm\\n/dev/nvme0n1p2 part\\n"
-            "/dev/nvme0n1 disk\\n/dev/sda2 part\\n/dev/sda disk\\n",
+            "/dev/mapper/vg-root lvm\n/dev/nvme0n1p2 part\n"
+            "/dev/nvme0n1 disk\n/dev/sda2 part\n/dev/sda disk\n",
             disks,
         )
         self.assertEqual([x["path"] for x in service.list_target_devices()], ["/dev/sdb"])
 
     def test_unknown_root_fails_closed(self) -> None:
         disks = [{"name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "usb"}]
-        for source, ancestry in (("overlay", ""), ("/dev/mapper/unknown", "mapper crypt\\n")):
+        for source, ancestry in (("overlay", ""), ("/dev/mapper/unknown", "mapper crypt\n")):
             with self.subTest(source=source):
                 service = self.make_service(source, ancestry, disks)
                 with self.assertRaises(AppError) as raised:
@@ -165,7 +165,7 @@ class TargetSelectionSafetyTests(unittest.TestCase):
             {"name": "sdb", "path": "/dev/sdb", "type": "disk",
              "tran": None, "hotplug": 1, "rm": 1},
         ]
-        service = self.make_service("/dev/sda2", "/dev/sda2 part\\n/dev/sda disk\\n", disks)
+        service = self.make_service("/dev/sda2", "/dev/sda2 part\n/dev/sda disk\n", disks)
         self.assertEqual(service.list_target_devices(), [])
 
 
