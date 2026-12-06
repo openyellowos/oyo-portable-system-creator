@@ -39,7 +39,10 @@ The Debian `Depends` and `Recommends` above apply to the computer on which the a
 Before creating an encrypted USB, `DeviceService.check_encrypted_source_support` checks
 the **source root filesystem** (the system that will be copied), requiring the
 Debian 13 cryptroot hook, `scripts/local-top/cryptroot`, the cryptsetup
-initramfs configuration hook, and `/usr/sbin/update-initramfs`. Missing
+initramfs configuration hook, `/usr/sbin/cryptsetup`, and
+`/usr/sbin/update-initramfs`. Executable components must carry an execute
+mode bit; the stored mode is checked instead of mount executability so a
+source root mounted `noexec` is not rejected. Missing or non-executable
 components cause E122 **before any target partitioning**. See the official
 [Debian 13 cryptsetup-initramfs file list](https://packages.debian.org/trixie/all/cryptsetup-initramfs/filelist).
 This check verifies necessary files only; it does not prove that every kernel,
