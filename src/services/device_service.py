@@ -62,6 +62,53 @@ class DeviceService:
         if missing:
             raise AppError.translated("E122", "error.required_commands_missing", commands=", ".join(missing))
 
+    def check_encrypted_source_support(self, source_path: str) -> None:
+        """Require Debian 13 cryptsetup/initramfs integration in the source root.
+
+        Host package dependencies do not guarantee that the source system,
+        which is copied into the target, can unlock a LUKS2 root at boot.
+        Perform this read-only check before partitioning the USB device.
+        """
+        root = Path(source_path)
+        # These files are shipped by cryptsetup-initramfs on Debian 13.
+        # Their presence is necessary, not a blanket bootability guarantee.
+        required_files = [
+            "usr/share/initramfs-tools/hooks/cryptroot",
+            "usr/share/initramfs-tools/scripts/local-top/cryptroot",
+            "usr/share/initramfs-tools/conf-hooks.d/cryptsetup",
+            "usr/sbin/cryptsetup",
+            "usr/sbin/update-initramfs",
+        ]
+        executable_files = {
+            "usr/share/initramfs-tools/hooks/cryptroot",
+            "usr/share/initramfs-tools/scripts/local-top/cryptroot",
+            "usr/sbin/cryptsetup",
+            "usr/sbin/update-initramfs",
+        }
+        problems: list[str] = []
+        for part in required_files:
+            path = root / part
+            if not path.is_file():
+                problems.append(f"missing {part}")
+                continue
+            if part not in executable_files:
+                continue
+            try:
+                mode = path.stat().st_mode
+            except OSError as exc:
+                problems.append(f"cannot inspect {part}: {exc}")
+                continue
+            # Check the stored mode, not os.access(): a source root mounted
+            # noexec must not be rejected when the copied target will be exec.
+            if not stat.S_IMODE(mode) & 0o111:
+                problems.append(f"not executable {part}")
+        if problems:
+            raise AppError.translated(
+                "E122",
+                "error.encrypted_source_unsupported",
+                problems="; ".join(problems),
+            )
+
     def list_target_devices(self) -> list[dict]:
         result = self.runner.run(
             ["lsblk", "--json", "-b", "-o", "NAME,PATH,TYPE,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL,SERIAL"],

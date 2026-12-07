@@ -50,6 +50,126 @@ class DeviceServiceTests(unittest.TestCase):
             "容量確認: target=/dev/sdb size=119.2 GiB required=106.3 GiB",
         )
 
+    def test_encrypted_source_preflight_fails_when_cryptroot_hook_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "usr/sbin").mkdir(parents=True)
+            (root / "usr/sbin/update-initramfs").write_text("stub")
+            (root / "usr/sbin/update-initramfs").chmod(0o755)
+            with self.assertRaises(AppError) as raised:
+                self.service.check_encrypted_source_support(str(root))
+            self.assertEqual(raised.exception.code, "E122")
+            self.assertIn(
+                "missing usr/share/initramfs-tools/hooks/cryptroot",
+                raised.exception.message_params["problems"],
+            )
+            self.assertIn(
+                "missing usr/sbin/cryptsetup",
+                raised.exception.message_params["problems"],
+            )
+
+    def test_encrypted_source_preflight_accepts_complete_debian_hook_layout(self) -> None:
+        required = [
+            "usr/share/initramfs-tools/hooks/cryptroot",
+            "usr/share/initramfs-tools/scripts/local-top/cryptroot",
+            "usr/share/initramfs-tools/conf-hooks.d/cryptsetup",
+            "usr/sbin/cryptsetup",
+            "usr/sbin/update-initramfs",
+        ]
+        executables = {
+            "usr/share/initramfs-tools/hooks/cryptroot",
+            "usr/share/initramfs-tools/scripts/local-top/cryptroot",
+            "usr/sbin/cryptsetup",
+            "usr/sbin/update-initramfs",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for relative in required:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\n")
+                path.chmod(0o755 if relative in executables else 0o644)
+            self.service.check_encrypted_source_support(str(root))
+            (root / required[1]).unlink()
+            with self.assertRaises(AppError) as raised:
+                self.service.check_encrypted_source_support(str(root))
+            self.assertEqual(raised.exception.code, "E122")
+            self.assertIn(
+                "missing usr/share/initramfs-tools/scripts/local-top/cryptroot",
+                raised.exception.message_params["problems"],
+            )
+
+    def test_encrypted_source_preflight_rejects_missing_cryptsetup(self) -> None:
+        required = [
+            "usr/share/initramfs-tools/hooks/cryptroot",
+            "usr/share/initramfs-tools/scripts/local-top/cryptroot",
+            "usr/share/initramfs-tools/conf-hooks.d/cryptsetup",
+            "usr/sbin/update-initramfs",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for relative in required:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\n")
+                path.chmod(0o755)
+            with self.assertRaises(AppError) as raised:
+                self.service.check_encrypted_source_support(str(root))
+            self.assertEqual(raised.exception.code, "E122")
+            self.assertIn(
+                "missing usr/sbin/cryptsetup",
+                raised.exception.message_params["problems"],
+            )
+
+    def test_encrypted_source_preflight_rejects_non_executable_cryptsetup(self) -> None:
+        required = [
+            "usr/share/initramfs-tools/hooks/cryptroot",
+            "usr/share/initramfs-tools/scripts/local-top/cryptroot",
+            "usr/share/initramfs-tools/conf-hooks.d/cryptsetup",
+            "usr/sbin/cryptsetup",
+            "usr/sbin/update-initramfs",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for relative in required:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\n")
+                path.chmod(0o644)
+            with self.assertRaises(AppError) as raised:
+                self.service.check_encrypted_source_support(str(root))
+            self.assertEqual(raised.exception.code, "E122")
+            self.assertIn(
+                "not executable usr/sbin/cryptsetup",
+                raised.exception.message_params["problems"],
+            )
+
+    def test_encrypted_source_preflight_uses_mode_not_mount_noexec(self) -> None:
+        required = [
+            "usr/share/initramfs-tools/hooks/cryptroot",
+            "usr/share/initramfs-tools/scripts/local-top/cryptroot",
+            "usr/share/initramfs-tools/conf-hooks.d/cryptsetup",
+            "usr/sbin/cryptsetup",
+            "usr/sbin/update-initramfs",
+        ]
+        executables = {
+            "usr/share/initramfs-tools/hooks/cryptroot",
+            "usr/share/initramfs-tools/scripts/local-top/cryptroot",
+            "usr/sbin/cryptsetup",
+            "usr/sbin/update-initramfs",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for relative in required:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\n")
+                path.chmod(0o755 if relative in executables else 0o644)
+            # A noexec mount makes os.access(X_OK) false even when the stored
+            # mode is executable; the preflight must rely on the stored mode.
+            with patch("src.services.device_service.os.access", return_value=False):
+                self.service.check_encrypted_source_support(str(root))
+
     def test_target_device_identity_captures_block_number_and_diskseq(self) -> None:
         with patch("src.services.device_service.os.stat", return_value=SimpleNamespace(
             st_mode=stat.S_IFBLK, st_rdev=123

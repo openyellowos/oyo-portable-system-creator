@@ -36,6 +36,18 @@ The command list in [`src/services/device_service.py`](../src/services/device_se
 
 The Debian `Depends` and `Recommends` above apply to the computer on which the application package is installed. Boot setup invokes `/usr/sbin/grub-install`, `/usr/sbin/update-initramfs`, and `/usr/sbin/grub-mkconfig` **inside** the selected source system's mounted root via `chroot` ([`src/services/boot_service.py`](../src/services/boot_service.py#L45-L105), [`src/infra/chroot.py`](../src/infra/chroot.py#L22-L28)). The generated first-boot script likewise runs `systemctl` in the created system ([`src/services/firstboot_service.py`](../src/services/firstboot_service.py#L18-L35)). The target chroot's available commands and packages can therefore depend on the selected source image and its contents; host-side `Depends` and `Recommends` do not install packages or hooks into that image. In particular, an encrypted target needs cryptsetup/initramfs support in the target image (including the relevant initramfs integration), not merely the host's recommended packages.
 
+Before creating an encrypted USB, `DeviceService.check_encrypted_source_support` checks
+the **source root filesystem** (the system that will be copied), requiring the
+Debian 13 cryptroot hook, `scripts/local-top/cryptroot`, the cryptsetup
+initramfs configuration hook, `/usr/sbin/cryptsetup`, and
+`/usr/sbin/update-initramfs`. Executable components must carry an execute
+mode bit; the stored mode is checked instead of mount executability so a
+source root mounted `noexec` is not rejected. Missing or non-executable
+components cause E122 **before any target partitioning**. See the official
+[Debian 13 cryptsetup-initramfs file list](https://packages.debian.org/trixie/all/cryptsetup-initramfs/filelist).
+This check verifies necessary files only; it does not prove that every kernel,
+initramfs, firmware combination or non-standard source image will boot.
+
 This mapping describes Debian 13 package metadata and repository declarations only. The baseline contents of open.Yellow.os, including its host command set, installed authentication agent, and each source image's chroot contents, have **not** been verified here. Do not infer GUI agent availability from the `pkexec` dependency alone.
 
 ## Debian 13 relationships referenced

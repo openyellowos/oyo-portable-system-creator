@@ -98,6 +98,9 @@ class DummyDeviceService:
     def check_required_commands(self, *, encryption_enabled: bool = False) -> None:
         return None
 
+    def check_encrypted_source_support(self, source_path: str) -> None:
+        return None
+
     def validate_target_device(self, target_device: str) -> None:
         return None
 
@@ -284,6 +287,29 @@ class WorkflowTests(unittest.TestCase):
         self.partition_service.prepare_device = record_prepare  # type: ignore[method-assign]
         self.workflow.run_create(ExecutionState(mode="create", target_device="/dev/sdz"))
         self.assertEqual(events, ["precheck", "prepare"])
+
+    def test_luks_missing_source_hook_stops_before_estimation_or_partition(self) -> None:
+        state = ExecutionState(
+            mode="create", target_device="/dev/sdz",
+            options={"encryption_enabled": True},
+        )
+
+        def fail_source_check(source_path: str) -> None:
+            self.assertEqual(source_path, "/")
+            raise AppError.translated(
+                "E122", "error.required_commands_missing", commands="source:cryptroot"
+            )
+
+        self.workflow.device_service.check_encrypted_source_support = fail_source_check  # type: ignore[method-assign]
+        self.copy_service.estimate_copy_bytes = lambda _source, _mode: self.fail(
+            "copy estimation must not run without the cryptroot source hook"
+        )  # type: ignore[method-assign]
+
+        with self.assertRaises(AppError) as raised:
+            self.workflow.run_create(state)
+        self.assertEqual(raised.exception.code, "E122")
+        self.assertEqual(self.partition_service.calls, [])
+        self.assertNotIn("_workflow_workdir", state.metadata)
 
     def test_estimate_failure_stops_before_partition_preparation(self) -> None:
         def fail_estimate(_source: str, _mode: str) -> int:
