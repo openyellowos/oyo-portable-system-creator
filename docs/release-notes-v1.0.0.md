@@ -21,9 +21,11 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 
 ## v1.0.0の正式サポート対象
 
+- **正式サポートOSはopen.Yellow.os**。Debian 13は開発・互換性検証環境として扱い、OS名だけを理由に実行を拒否しません。実行可否は必須コマンド、構成、権限、マウント/暗号化状態、容量、安全性の検査で判断します。
 - **非暗号化root（ext4）およびアプリが作成するLUKS2暗号化root**。LUKS2の場合は暗号化領域を開いた後にrootをext4として利用し、ESPと独立した`/boot`は暗号化の対象外です。
 - **UEFIおよびLegacy BIOS起動（x86_64）**。GPT上にBIOS Boot PartitionとEFI System Partitionを用意し、GRUBの`i386-pc`と`x86_64-efi`の両起動方式に対応します。
 - GUIからのUSB診断・作成と通常の安全停止/クリーンアップ。ホストやUSBの全構成での動作保証とは異なります。
+- CLI `backup` は実験的機能であり、v1.0.0の正式サポート範囲外です。安全性の基準は緩和しません。
 
 製品責任者による2026-12-03の追加入力では、**公開済み`v0.6.2`でLUKSおよびLegacy BIOS起動に成功した実績がある**とのことです。さらに2026-12-05、Draft PR #32の検証時コミット `14e2fcbc0132ab8070e623dd85075b69f59fc55a` から作成したローカル`1.0.0` Debianパッケージを用い、**LUKS2暗号化USBの作成・UEFI/Legacy BIOS両方式での実起動・両起動方式を跨いだ保存データの可読性**を確認しました。これらは同一テストUSB・PC上の実機証跡であり、未作成の`v1.0.0` Gitタグからの公式成果物テストではありません。
 
@@ -57,6 +59,7 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 - 通常のエラーと協調的キャンセルでは後始末を試みます。SIGKILL、突然の電源断、管理対象プロセス群を脱出した子孫による残存マウント・不完全な出力は自動復旧を保証しません。異常終了後に再実行する場合は管理者による状態確認が必要です。残存リソースを検出した場合は安全停止します（[#11](https://github.com/openyellowos/oyo-portable-system-creator/issues/11)）。
 - root GUIはX11/XWayland互換経路を利用します。D-Bus、XDG_RUNTIME_DIR、Qtスタイル関連の警告が観測されることがありますが、今回の実機シナリオでは主要機能の障害は確認されませんでした。すべての表示環境やテーマ追従を保証するものではありません（[#28](https://github.com/openyellowos/oyo-portable-system-creator/issues/28)）。
 - **現行候補での実機確認範囲**: 非暗号化USBのUEFI起動、LUKS2暗号化USBのUEFI/Legacy BIOS起動、暗号化root上のデータ永続性を確認済み。一方、非暗号化USBのLegacy BIOS起動は`v0.6.2`での過去実績のみです。CLI backup、X11のみの別環境、inactive/remoteセッションのPolkit動作、正式なopen.Yellow.osリリースイメージ全体でのエンドツーエンド試験は今回未完了です。全機種互換・強制電源断時の復旧を保証するものではありません。
+- btrfsの全メンバーやmissing属性を安全に特定できない場合（degraded構成、sysfs情報の欠落等）は、対象USBを列挙せずE203で停止します。
 
 ## リリース時の必須ゲート（記録）
 

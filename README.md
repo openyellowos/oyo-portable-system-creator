@@ -18,16 +18,21 @@ src/bin/oyo-portable-system-creator
 ```
 
 ## 対応範囲
-- open.Yellow.os
+- open.Yellow.os（正式サポート）
+- Debian 13は開発・互換性検証環境（OS名だけでは実行を拒否しない）
 - USB上のext4 root（非暗号化、または本アプリが作成するLUKS2暗号化root）
 - GPT + BIOS Boot Partition + EFI/FAT32 + /boot/ext4 + root/ext4
 - x86_64でのUEFI起動、Legacy BIOS起動（非暗号化rootのLegacy BIOSはv0.6.2実績のみ）
+
+正式サポート対象OSはopen.Yellow.osです。Debian 13は開発・互換性検証環境として扱い、OS名だけを理由に実行を拒否しません。実行可否は必須コマンド、対象構成、権限、マウント/暗号化状態、容量、安全性の検査で判断します。
 
 LUKS2ではroot領域を暗号化します。ESPと独立した`/boot`は非暗号化です。2026-12-05に、v1.0.0候補パッケージで作成したLUKS2 USBからのUEFI/Legacy BIOS起動とデータ保持を実機確認しました（[実機証跡](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7438223035)）。これは特定PC・USBでの確認であり、正式なタグ成果物の検証やすべての機種での動作保証ではありません。
 
 ## 後始末と制限
 
 通常のエラーやGUIの協調的キャンセル・通常の閉じる操作では、取得・マウントしたリソースを追跡し、対象のマウント、swap、暗号 mapper を解放して後始末を試みます。一方、SIGKILL、突然の電源断、管理対象プロセス群から脱出した子孫などによる異常終了後の自動復旧・完全な後始末は保証できません。再実行前には残存リソースを管理者が確認してください。
+
+btrfsの全メンバーやmissing属性を安全に特定できない場合（degraded構成、sysfs情報の欠落等）は、対象USBを列挙せずE203で停止します。
 
 ## USB 作成中のサスペンド抑止
 
@@ -49,6 +54,8 @@ python3 -m src.main backup --help
 python3 -m unittest discover -s tests -v
 python3 -m compileall src
 ```
+
+正式リリース前の実機受入試験は[v1.0.0 実機受入試験手順](docs/acceptance-test-v1.0.0.md)を参照してください。
 
 ## Debian パッケージ作成
 
