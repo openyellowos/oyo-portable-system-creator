@@ -47,7 +47,6 @@ class AppError(Exception):
 
 
 ERROR_EXIT_CODE = {
-    "E120": 120,
     "E121": 121,
     "E122": 122,
     "E123": 123,

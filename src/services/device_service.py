@@ -50,9 +50,6 @@ class DeviceService:
         self.btrfs_sysfs_root = btrfs_sysfs_root or Path("/sys/fs/btrfs")
         self.dev_root = dev_root or Path("/dev")
 
-    def check_os(self) -> None:
-        return None
-
     def check_root(self) -> None:
         if os.geteuid() != 0:
             raise AppError.translated("E121", "error.root_required")
@@ -203,24 +200,37 @@ class DeviceService:
 
         devinfo = self.btrfs_sysfs_root / fsid / "devinfo"
         try:
-            missing_flags = sorted(devinfo.glob("*/missing"))
+            devinfo_entries = list(devinfo.iterdir())
         except OSError as exc:
             raise self._root_unresolved(
                 f"btrfs device metadata is unavailable: {exc}"
             ) from exc
-        if not missing_flags:
-            raise self._root_unresolved("btrfs device metadata is unavailable")
-        for flag in missing_flags:
+        if not devinfo_entries or any(not entry.is_dir() for entry in devinfo_entries):
+            raise self._root_unresolved("btrfs device metadata is incomplete")
+        for entry in devinfo_entries:
+            flag = entry / "missing"
+            if not flag.is_file():
+                raise self._root_unresolved(
+                    f"btrfs device metadata is incomplete: {entry.name}"
+                )
             try:
                 value = flag.read_text(encoding="ascii").strip()
             except OSError as exc:
                 raise self._root_unresolved(
                     f"could not inspect btrfs member state: {exc}"
                 ) from exc
+            if value not in {"0", "1"}:
+                raise self._root_unresolved(
+                    f"unexpected btrfs member state: {entry.name}={value!r}"
+                )
             if value != "0":
                 raise self._root_unresolved(
-                    f"btrfs member is missing: {flag.parent.name}"
+                    f"btrfs member is missing: {entry.name}"
                 )
+        if len(names) != len(devinfo_entries):
+            raise self._root_unresolved(
+                "btrfs device list and devinfo disagree"
+            )
 
         disks: set[str] = set()
         for name in names:

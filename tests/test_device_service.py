@@ -50,9 +50,6 @@ class DeviceServiceTests(unittest.TestCase):
             "容量確認: target=/dev/sdb size=119.2 GiB required=106.3 GiB",
         )
 
-    def test_check_os_does_not_require_openyellow(self) -> None:
-        self.service.check_os()
-
     def test_target_device_identity_captures_block_number_and_diskseq(self) -> None:
         with patch("src.services.device_service.os.stat", return_value=SimpleNamespace(
             st_mode=stat.S_IFBLK, st_rdev=123
@@ -96,6 +93,8 @@ class TargetSelectionSafetyTests(unittest.TestCase):
         btrfs_members: list[str] | None = None,
         dev_members: list[str] | None = None,
         missing_members: list[str] | None = None,
+        extra_devinfo: int = 0,
+        omit_devinfo_missing: bool = False,
     ) -> DeviceService:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -111,13 +110,25 @@ class TargetSelectionSafetyTests(unittest.TestCase):
             for member in dev_members if dev_members is not None else btrfs_members:
                 (dev / member).write_text("", encoding="ascii")
             devinfo = sysfs / self.FSID / "devinfo"
-            (devinfo / "1").mkdir(parents=True)
-            (devinfo / "1" / "missing").write_text("0", encoding="ascii")
-            for index, _member in enumerate(missing_members or [], start=2):
+            for index, _member in enumerate(btrfs_members, start=1):
+                (devinfo / str(index)).mkdir(parents=True, exist_ok=True)
+                (devinfo / str(index) / "missing").write_text(
+                    "0", encoding="ascii"
+                )
+            next_index = len(btrfs_members) + 1
+            for index, _member in enumerate(
+                missing_members or [], start=next_index
+            ):
                 (devinfo / str(index)).mkdir()
                 (devinfo / str(index) / "missing").write_text(
                     "1", encoding="ascii"
                 )
+            for index in range(extra_devinfo):
+                entry = devinfo / str(100 + index)
+                entry.mkdir()
+                (entry / "missing").write_text("0", encoding="ascii")
+            if omit_devinfo_missing:
+                (devinfo / "999").mkdir()
 
         class Runner:
             def run(self, command: list[str], check: bool = True):
@@ -213,6 +224,53 @@ class TargetSelectionSafetyTests(unittest.TestCase):
             service.list_target_devices()
         self.assertEqual(raised.exception.code, "E203")
         self.assertIn("btrfs member is missing", str(raised.exception))
+
+    def test_btrfs_devinfo_without_missing_fails_closed(self) -> None:
+        disks = [{"name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb"}]
+        service = self.make_service(
+            self.btrfs_line(),
+            {"sda2": "/dev/sda2 part\n/dev/sda disk\n"},
+            disks,
+            btrfs_members=["sda2"],
+            omit_devinfo_missing=True,
+        )
+        with self.assertRaises(AppError) as raised:
+            service.list_target_devices()
+        self.assertEqual(raised.exception.code, "E203")
+        self.assertIn("metadata is incomplete", str(raised.exception))
+
+    def test_btrfs_devices_and_devinfo_count_mismatch_fails_closed(self) -> None:
+        disks = [{"name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb"}]
+        service = self.make_service(
+            self.btrfs_line(),
+            {"sda2": "/dev/sda2 part\n/dev/sda disk\n"},
+            disks,
+            btrfs_members=["sda2"],
+            extra_devinfo=1,
+        )
+        with self.assertRaises(AppError) as raised:
+            service.list_target_devices()
+        self.assertEqual(raised.exception.code, "E203")
+        self.assertIn("disagree", str(raised.exception))
+
+    def test_btrfs_on_mdraid_excludes_all_member_disks(self) -> None:
+        disks = [
+            {"name": "sda", "path": "/dev/sda", "type": "disk", "tran": "sata"},
+            {"name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "sata"},
+            {"name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb"},
+        ]
+        service = self.make_service(
+            self.btrfs_line("/dev/md0[/@]"),
+            {"md0": "/dev/md0 raid1\n/dev/sda1 part\n/dev/sda disk\n"
+                    "/dev/sdb1 part\n/dev/sdb disk\n"},
+            disks,
+            btrfs_members=["md0"],
+        )
+        self.assertEqual([x["path"] for x in service.list_target_devices()], ["/dev/sdc"])
+        for disk in ("/dev/sda", "/dev/sdb"):
+            with self.assertRaises(AppError) as raised:
+                service.validate_target_device(disk)
+            self.assertEqual(raised.exception.code, "E203")
 
     def test_btrfs_missing_or_empty_device_list_fails_closed(self) -> None:
         disks = [{"name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb"}]

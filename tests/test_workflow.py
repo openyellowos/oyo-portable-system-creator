@@ -92,9 +92,6 @@ class DummyDeviceService:
     def __init__(self) -> None:
         self.runner = DummyRunner()
 
-    def check_os(self) -> None:
-        return None
-
     def check_root(self) -> None:
         return None
 

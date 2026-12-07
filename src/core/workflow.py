@@ -48,7 +48,6 @@ class Workflow:
         self.translate = build_translator(language)
 
     def precheck(self, state: ExecutionState) -> None:
-        self.device_service.check_os()
         self.device_service.check_root()
         encryption_enabled = bool(state.options.get("encryption_enabled"))
         self.device_service.check_required_commands(encryption_enabled=encryption_enabled)
