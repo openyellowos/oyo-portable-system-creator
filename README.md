@@ -2,7 +2,7 @@
 
 **v1.0.0の検証範囲と既知の制限:** [リリースノート](docs/release-notes-v1.0.0.md)。#10・#11・#28の残存リスクは[責任者受容済み](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7455665897)です。
 
-open.Yellow.os 専用の portable USB 作成ツールです（v1）。
+open.Yellow.os 用の portable USB 作成ツールです（v1）。正式サポートは open.Yellow.os、Debian 13 は開発・互換性検証環境です。
 
 ## 使い方（CLI）
 
@@ -32,7 +32,7 @@ LUKS2ではroot領域を暗号化します。ESPと独立した`/boot`は非暗�
 
 通常のエラーやGUIの協調的キャンセル・通常の閉じる操作では、取得・マウントしたリソースを追跡し、対象のマウント、swap、暗号 mapper を解放して後始末を試みます。一方、SIGKILL、突然の電源断、管理対象プロセス群から脱出した子孫などによる異常終了後の自動復旧・完全な後始末は保証できません。再実行前には残存リソースを管理者が確認してください。
 
-btrfsの全メンバーやmissing属性を安全に特定できない場合（degraded構成、sysfs情報の欠落等）は、対象USBを列挙せずE203で停止します。
+btrfsの全メンバーやmissing属性を安全に特定できない場合（degraded構成、sysfs情報の欠落等）、またはrootの物理ディスクを解決できない場合（overlay/tmpfs、LVM/暗号化の解決失敗等）は、対象USBを列挙せずE203で停止します。
 
 ## USB 作成中のサスペンド抑止
 
@@ -44,7 +44,7 @@ USB 作成処理では systemd-logind の `sleep` / `idle` inhibitor を取得�
 - 一般 Debian/Ubuntu
 - 復元/修復
 - LVM・mdraid、および本アプリが作成するLUKS2以外の任意のdm-crypt構成の移行・復旧
-- CLI `backup` の実機E2E（実験的機能。v1.0.0の正式サポート範囲外。[Issue #31](https://github.com/openyellowos/oyo-portable-system-creator/issues/31)）
+- CLI `backup` の実機E2E（実験的機能。v1.0.0の正式サポート範囲外。[Issue #36](https://github.com/openyellowos/oyo-portable-system-creator/issues/36)）
 
 ## テスト
 

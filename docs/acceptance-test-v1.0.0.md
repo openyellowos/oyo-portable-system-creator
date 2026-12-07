@@ -8,7 +8,7 @@ CLI `backup` の E2E は本試験の対象外とする（実験的機能、v1.0.
 
 ## 2. 前提と禁止事項
 
-- 公式 open.Yellow.os イメージから起動した実機（x86_64）を使用する。Debian 13 は開発・互換性検証環境であり、正式受入は open.Yellow.os で行う。
+- インストール済みの公式 open.Yellow.os（実ブロックデバイス上の root）から起動した実機（x86_64）を使用する。live/overlay/tmpfs 起動では root 物理ディスクを解決できず E203 で停止するため、インストール済み環境を使用する。Debian 13 は開発・互換性検証環境であり、正式受入は open.Yellow.os で行う。
 - 試験用 USB は事前にモデル・容量・シリアルを記録し、全データ消去の承認を得る。
 - 内蔵 OS ディスク、業務データ、バックアップ専用ディスクを対象にしない。
 - 試験中は USB を抜かない、蓋を閉じない、電源を切らない。
@@ -135,6 +135,20 @@ cat "$HOME/.oyo-v100-nonenc-test"
 ### T3: LUKS2 暗号化 USB の GUI 作成
 
 - GUI で暗号化を有効にし、パスフレーズを入力（確認用も一致させる）。
+- 作成前の source preflight（すべて存在すること）:
+
+```bash
+for p in \
+  usr/share/initramfs-tools/hooks/cryptroot \
+  usr/share/initramfs-tools/scripts/local-top/cryptroot \
+  usr/share/initramfs-tools/conf-hooks.d/cryptsetup \
+  usr/sbin/cryptsetup \
+  usr/sbin/update-initramfs; do
+  test -e "/$p" && echo "OK $p" || echo "MISSING $p"
+done
+```
+
+MISSING がある場合は作成せず中止し、公式 open.Yellow.os の initramfs 構成を報告する。
 - 作成完了まで待つ。
 - 作成後:
 

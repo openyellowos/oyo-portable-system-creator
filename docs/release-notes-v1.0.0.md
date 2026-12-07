@@ -12,7 +12,7 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 - GUIの協調的キャンセル・閉じる操作と、外部コマンド群の管理を改善。
 - CLI/GUI共通の実行排他（E124）を導入。
 - 作業用マウント、対象USBのマウント・swap・cryptなどの残存リソースを検出し、不明な状態では破壊的な書き込み前に安全停止（E125）。不明なマウントは自動解除しない。
-- USB書き込み対象をUSB transportに限定し、btrfsマルチデバイスを含むルート物理ディスクを候補から除外。解決できない場合はE203で安全停止。
+- USB書き込み対象をUSB transportに限定し、btrfsマルチデバイスを含むルート物理ディスクを候補から除外。degraded btrfsやroot物理ディスクを解決できない場合（overlay/tmpfs、LVM/暗号化の解決失敗等）はE203で安全停止。
 - CLIの`create`/`backup`に`--yes`を必須化。`--force`は非推奨で、デバイス・マウント・暗号化の安全検査を迂回しない。
 - LUKS2作成前にコピー元のcryptsetup/initramfs統合を検査し、不足時はE122で停止。
 - 処理中と後始末を含む期間にsystemd-logindのsleep/idle inhibitorを取得・解放。
@@ -59,7 +59,7 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 - 通常のエラーと協調的キャンセルでは後始末を試みます。SIGKILL、突然の電源断、管理対象プロセス群を脱出した子孫による残存マウント・不完全な出力は自動復旧を保証しません。異常終了後に再実行する場合は管理者による状態確認が必要です。残存リソースを検出した場合は安全停止します（[#11](https://github.com/openyellowos/oyo-portable-system-creator/issues/11)）。
 - root GUIはX11/XWayland互換経路を利用します。D-Bus、XDG_RUNTIME_DIR、Qtスタイル関連の警告が観測されることがありますが、今回の実機シナリオでは主要機能の障害は確認されませんでした。すべての表示環境やテーマ追従を保証するものではありません（[#28](https://github.com/openyellowos/oyo-portable-system-creator/issues/28)）。
 - **現行候補での実機確認範囲**: 非暗号化USBのUEFI起動、LUKS2暗号化USBのUEFI/Legacy BIOS起動、暗号化root上のデータ永続性を確認済み。一方、非暗号化USBのLegacy BIOS起動は`v0.6.2`での過去実績のみです。CLI backup、X11のみの別環境、inactive/remoteセッションのPolkit動作、正式なopen.Yellow.osリリースイメージ全体でのエンドツーエンド試験は今回未完了です。全機種互換・強制電源断時の復旧を保証するものではありません。
-- btrfsの全メンバーやmissing属性を安全に特定できない場合（degraded構成、sysfs情報の欠落等）は、対象USBを列挙せずE203で停止します。
+- btrfsの全メンバーやmissing属性を安全に特定できない場合（degraded構成、sysfs情報の欠落等）、またはrootの物理ディスクを解決できない場合（overlay/tmpfs、LVM/暗号化の解決失敗等）は、対象USBを列挙せずE203で停止します。
 
 ## リリース時の必須ゲート（記録）
 

@@ -37,7 +37,7 @@ v1 で実装する機能は以下に限定する。
 - 差分バックアップ
 - ネットワーク経由バックアップ
 
-### 1.4 サポート方針
+### 1.3 サポート方針
 
 - 正式サポート対象OSは open.Yellow.os とする。
 - Debian 13 は開発・互換性検証環境として扱い、OS名だけを理由に実行を拒否しない。
@@ -45,7 +45,7 @@ v1 で実装する機能は以下に限定する。
 - 非暗号化root、アプリが作成するLUKS2暗号化root、UEFI、Legacy BIOS（x86_64）を正式サポート対象とする。
 - CLI `backup` は実験的機能とし、v1.0.0の正式サポート範囲外とする。安全性の基準は緩和しない。
 
-### 1.3 完了判定の前提
+### 1.4 完了判定の前提
 
 v1 完了とみなす条件は以下。
 
@@ -830,7 +830,7 @@ firstboot 後に journald volatile を使う場合でも、実装時点では**�
 | E122 | 必須コマンド不足 | 必須 | device_service |
 | E201 | コピー先デバイス不正 | 必須 | device_service |
 | E202 | 容量不足 | 必須 | device_service |
-| E203 | root disk / 危険デバイス選択 | 必須 | device_service |
+| E203 | root disk / root解決不能 / 危険デバイス選択 | 必須 | device_service |
 | E301 | パーティション作成失敗 | 必須 | partition_service |
 | E302 | mkfs失敗 | 必須 | partition_service |
 | E303 | mount失敗 | 必須 | partition_service |
@@ -860,7 +860,7 @@ firstboot 後に journald volatile を使う場合でも、実装時点では**�
 1. 必須コマンド・構成の不足で `E122` / `E125` 等
 2. root なしで `E121`
 3. 必須コマンド不足で `E122`
-4. root disk 選択で `E203`
+4. root disk 選択または root 解決不能で `E203`
 5. 容量不足で `E202`
 6. rsync 失敗で `E401`
 7. grub 失敗で `E501`
