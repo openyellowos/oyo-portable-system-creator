@@ -62,9 +62,12 @@ a count while redacting actor nodes, but that is an observation, not a
 guarantee for this repository or token. Therefore GraphQL is not used as a
 publication gate. See the [GraphQL repository schema](https://docs.github.com/en/graphql/reference/repos).
 
-At the time of this investigation, read-only REST and GraphQL requests showed
-no applicable Tag Ruleset for this repository. This workflow does not create,
-change, or audit GitHub Rulesets, secrets, tags, or Releases.
+As of 2026-12-06, the repository has an Active Tag Ruleset
+`protect-release-tags` (ID 28660228) targeting `refs/tags/v*`, with update,
+deletion, and non-fast-forward restrictions, no exclusions, and an empty
+bypass list confirmed in the administrator UI. Reconfirm these settings
+immediately before publication. This workflow does not create, change, or
+audit GitHub Rulesets, secrets, tags, or Releases.
 
 ## Tests and release limitations
 

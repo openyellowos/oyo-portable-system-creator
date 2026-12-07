@@ -1,6 +1,8 @@
 # oyo-portable-system-creator
 
-open.Yellow.os 専用の portable USB 作成ツールです（v1）。
+**v1.0.0の検証範囲と既知の制限:** [リリースノート](docs/release-notes-v1.0.0.md)。#10・#11・#28の残存リスクは[責任者受容済み](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7455665897)です。
+
+open.Yellow.os 用の portable USB 作成ツールです（v1）。正式サポートは open.Yellow.os、Debian 13 は開発・互換性検証環境です。
 
 ## 使い方（CLI）
 
@@ -16,13 +18,21 @@ src/bin/oyo-portable-system-creator
 ```
 
 ## 対応範囲
-- open.Yellow.os
-- ext4 root
-- GPT + EFI/FAT32 + root/ext4
+- open.Yellow.os（正式サポート）
+- Debian 13は開発・互換性検証環境（OS名だけでは実行を拒否しない）
+- USB上のext4 root（非暗号化、または本アプリが作成するLUKS2暗号化root）
+- GPT + BIOS Boot Partition + EFI/FAT32 + /boot/ext4 + root/ext4
+- x86_64でのUEFI起動、Legacy BIOS起動（非暗号化rootのLegacy BIOSはv0.6.2実績のみ）
+
+正式サポート対象OSはopen.Yellow.osです。Debian 13は開発・互換性検証環境として扱い、OS名だけを理由に実行を拒否しません。実行可否は必須コマンド、対象構成、権限、マウント/暗号化状態、容量、安全性の検査で判断します。
+
+LUKS2ではroot領域を暗号化します。ESPと独立した`/boot`は非暗号化です。2026-12-05に、v1.0.0候補パッケージで作成したLUKS2 USBからのUEFI/Legacy BIOS起動とデータ保持を実機確認しました（[実機証跡](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7438223035)）。これは特定PC・USBでの確認であり、正式なタグ成果物の検証やすべての機種での動作保証ではありません。
 
 ## 後始末と制限
 
-通常のエラー経路では、取得・マウントしたリソースを追跡し、対象のマウント、swap、暗号 mapper が解放されたことを確認してから作業ディレクトリを削除します。強制的なウィンドウ終了やプロセス kill の後に復旧・後始末できることは保証しておらず、この問題は未解決です。電源断などによるプロセス外の中断も同様に復旧対象外です。
+通常のエラーやGUIの協調的キャンセル・通常の閉じる操作では、取得・マウントしたリソースを追跡し、対象のマウント、swap、暗号 mapper を解放して後始末を試みます。一方、SIGKILL、突然の電源断、管理対象プロセス群から脱出した子孫などによる異常終了後の自動復旧・完全な後始末は保証できません。再実行前には残存リソースを管理者が確認してください。
+
+btrfsの全メンバーやmissing属性を安全に特定できない場合（degraded構成、sysfs情報の欠落等）、またはrootの物理ディスクを解決できない場合（overlay/tmpfs、LVM/暗号化の解決失敗等）は、対象USBを列挙せずE203で停止します。
 
 ## USB 作成中のサスペンド抑止
 
@@ -33,7 +43,8 @@ USB 作成処理では systemd-logind の `sleep` / `idle` inhibitor を取得�
 ## 非対応
 - 一般 Debian/Ubuntu
 - 復元/修復
-- LVM/mdraid/dm-crypt
+- LVM・mdraid、および本アプリが作成するLUKS2以外の任意のdm-crypt構成の移行・復旧
+- CLI `backup` の実機E2E（実験的機能。v1.0.0の正式サポート範囲外。[Issue #36](https://github.com/openyellowos/oyo-portable-system-creator/issues/36)）
 
 ## テスト
 
@@ -43,6 +54,8 @@ python3 -m src.main backup --help
 python3 -m unittest discover -s tests -v
 python3 -m compileall src
 ```
+
+正式リリース前の実機受入試験は[v1.0.0 実機受入試験手順](docs/acceptance-test-v1.0.0.md)を参照してください。
 
 ## Debian パッケージ作成
 
