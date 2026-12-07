@@ -147,6 +147,32 @@ class DeviceServiceTests(unittest.TestCase):
                 raised.exception.message_params["problems"],
             )
 
+    def test_encrypted_source_preflight_uses_mode_not_mount_noexec(self) -> None:
+        required = [
+            "usr/share/initramfs-tools/hooks/cryptroot",
+            "usr/share/initramfs-tools/scripts/local-top/cryptroot",
+            "usr/share/initramfs-tools/conf-hooks.d/cryptsetup",
+            "usr/sbin/cryptsetup",
+            "usr/sbin/update-initramfs",
+        ]
+        executables = {
+            "usr/share/initramfs-tools/hooks/cryptroot",
+            "usr/share/initramfs-tools/scripts/local-top/cryptroot",
+            "usr/sbin/cryptsetup",
+            "usr/sbin/update-initramfs",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for relative in required:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\n")
+                path.chmod(0o755 if relative in executables else 0o644)
+            # A noexec mount makes os.access(X_OK) false even when the stored
+            # mode is executable; the preflight must rely on the stored mode.
+            with patch("src.services.device_service.os.access", return_value=False):
+                self.service.check_encrypted_source_support(str(root))
+
     def test_target_device_identity_captures_block_number_and_diskseq(self) -> None:
         with patch("src.services.device_service.os.stat", return_value=SimpleNamespace(
             st_mode=stat.S_IFBLK, st_rdev=123
