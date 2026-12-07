@@ -174,14 +174,14 @@ class CommandRunnerTests(unittest.TestCase):
                                     )
                     self.assertTrue(pid_file.exists(), "command must have started before the injected failure")
                     self.assertTrue(ready_file.exists(), "failure must happen after the command has started")
-                    process_group_id = int(pid_file.read_text(encoding="ascii"))
+                    process_group_id = self._read_pid(pid_file)
                     self.assertFalse(
                         runner._process_group_alive(process_group_id),
                         "streaming failure must terminate the complete process group before returning",
                     )
                 finally:
                     if pid_file.exists():
-                        process_group_id = int(pid_file.read_text(encoding="ascii"))
+                        process_group_id = self._read_pid(pid_file)
                         if runner._process_group_alive(process_group_id):
                             try:
                                 os.killpg(process_group_id, signal.SIGKILL)
@@ -251,7 +251,7 @@ class CommandRunnerTests(unittest.TestCase):
                         while not pid_file.exists() and time.monotonic() < deadline:
                             time.sleep(0.01)
                         self.assertTrue(pid_file.exists(), "detached descendant did not start")
-                        child_pid = int(pid_file.read_text(encoding="ascii"))
+                        child_pid = self._read_pid(pid_file)
                         self.assertTrue(stalled.wait(3), "pipe EOF stall must notify the caller")
                         self.assertTrue(thread.is_alive(), "streaming failure must remain fail-closed")
                         self.assertTrue(self._pid_is_running(child_pid), "detached pipe holder must remain alive")
@@ -262,7 +262,7 @@ class CommandRunnerTests(unittest.TestCase):
             finally:
                 release_file.touch(exist_ok=True)
                 if pid_file.exists():
-                    child_pid = int(pid_file.read_text(encoding="ascii"))
+                    child_pid = self._read_pid(pid_file)
                     deadline = time.monotonic() + 1
                     while self._pid_is_running(child_pid) and time.monotonic() < deadline:
                         time.sleep(0.01)
@@ -354,7 +354,7 @@ class CommandRunnerTests(unittest.TestCase):
                         while not pid_file.exists() and time.monotonic() < deadline:
                             time.sleep(0.01)
                         self.assertTrue(pid_file.exists(), "detached descendant did not start")
-                        child_pid = int(pid_file.read_text(encoding="ascii"))
+                        child_pid = self._read_pid(pid_file)
                         self.assertTrue(stalled.wait(3), "persistent read errors must notify the caller")
                         self.assertTrue(thread.is_alive(), "unverifiable EOF must block cleanup")
                         self.assertTrue(self._pid_is_running(child_pid), "detached pipe holder must remain alive")
@@ -364,7 +364,7 @@ class CommandRunnerTests(unittest.TestCase):
             finally:
                 release_file.touch(exist_ok=True)
                 if pid_file.exists():
-                    child_pid = int(pid_file.read_text(encoding="ascii"))
+                    child_pid = self._read_pid(pid_file)
                     deadline = time.monotonic() + 1
                     while self._pid_is_running(child_pid) and time.monotonic() < deadline:
                         time.sleep(0.01)
@@ -408,7 +408,7 @@ class CommandRunnerTests(unittest.TestCase):
             while not pid_file.exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
             self.assertTrue(pid_file.exists(), "descendant did not start")
-            child_pid = int(pid_file.read_text(encoding="ascii"))
+            child_pid = self._read_pid(pid_file)
             pgid = os.getpgid(child_pid)
             thread.join(4)
             completed_before_fallback = not thread.is_alive()
@@ -455,7 +455,7 @@ class CommandRunnerTests(unittest.TestCase):
             while not pid_file.exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
             self.assertTrue(pid_file.exists(), "descendant did not start")
-            child_pid = int(pid_file.read_text(encoding="ascii"))
+            child_pid = self._read_pid(pid_file)
             pgid = os.getpgid(child_pid)
             cancel_event.set()
             thread.join(4)
@@ -527,7 +527,7 @@ class CommandRunnerTests(unittest.TestCase):
             while not pid_file.exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
             self.assertTrue(pid_file.exists(), "descendant did not start")
-            child_pid = int(pid_file.read_text(encoding="ascii"))
+            child_pid = self._read_pid(pid_file)
             cancel_event.set()
             thread.join(4)
 
@@ -564,7 +564,7 @@ class CommandRunnerTests(unittest.TestCase):
             while not pid_file.exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
             self.assertTrue(pid_file.exists(), "descendant did not start")
-            child_pid = int(pid_file.read_text(encoding="ascii"))
+            child_pid = self._read_pid(pid_file)
             cancel_event.set()
             thread.join(4)
 
@@ -605,7 +605,7 @@ class CommandRunnerTests(unittest.TestCase):
                 result = original_communicate(process, *args, **kwargs)
                 if process.args == command and not cancellation_injected:
                     cancellation_injected = True
-                    child_pid = int(pid_file.read_text(encoding="ascii"))
+                    child_pid = self._read_pid(pid_file)
                     descendant_alive_at_completion.append(self._pid_is_running(child_pid))
                     communication_completed.set()
                     cancel_event.set()
@@ -621,7 +621,7 @@ class CommandRunnerTests(unittest.TestCase):
                 thread = threading.Thread(target=run_command)
                 thread.start()
                 thread.join(4)
-            child_pid = int(pid_file.read_text(encoding="ascii"))
+            child_pid = self._read_pid(pid_file)
 
         self.assertFalse(thread.is_alive(), "cancellation must be rechecked after communicate returns")
         self.assertTrue(communication_completed.is_set(), "leader communication did not complete")
@@ -648,7 +648,7 @@ class CommandRunnerTests(unittest.TestCase):
                 "time.sleep(0.15)"
             )
             result = runner.run([sys.executable, "-c", parent_code])
-            child_pid = int(pid_file.read_text(encoding="ascii"))
+            child_pid = self._read_pid(pid_file)
 
         self.assertEqual(result.returncode, 0)
         self.assertFalse(self._pid_is_running(child_pid), "same-group descendant must not outlive command")
@@ -697,7 +697,7 @@ class CommandRunnerTests(unittest.TestCase):
                 completed_within_bound = not thread.is_alive()
                 if completed_within_bound and pid_file.exists():
                     child_alive_when_runner_returned = self._pid_is_running(
-                        int(pid_file.read_text(encoding="ascii"))
+                        self._read_pid(pid_file)
                     )
             finally:
                 # On a regression, don't leave the deliberate 30-second child
@@ -717,7 +717,7 @@ class CommandRunnerTests(unittest.TestCase):
                 if thread.is_alive():
                     thread.join(3)
 
-            child_pid = int(pid_file.read_text(encoding="ascii")) if pid_file.exists() else None
+            child_pid = self._read_pid(pid_file) if pid_file.exists() else None
 
         self.assertTrue(
             completed_within_bound,
@@ -788,7 +788,7 @@ class CommandRunnerTests(unittest.TestCase):
                     while not pid_file.exists() and time.monotonic() < deadline:
                         time.sleep(0.01)
                     self.assertTrue(pid_file.exists(), "detached descendant did not start")
-                    child_pid = int(pid_file.read_text(encoding="ascii"))
+                    child_pid = self._read_pid(pid_file)
                     thread.start()
                     self.assertTrue(stalled.wait(3), "pipe EOF stall must notify the caller")
                     self.assertTrue(thread.is_alive(), "cleanup must remain blocked while EOF is unconfirmed")
@@ -869,7 +869,7 @@ class CommandRunnerTests(unittest.TestCase):
                     while not pid_file.exists() and time.monotonic() < deadline:
                         time.sleep(0.01)
                     self.assertTrue(pid_file.exists(), "detached descendant did not start")
-                    child_pid = int(pid_file.read_text(encoding="ascii"))
+                    child_pid = self._read_pid(pid_file)
                     cancel_event.set()
                     self.assertTrue(stalled.wait(3), "pipe EOF stall must notify the caller")
                     notified_while_blocked = thread.is_alive()
@@ -880,7 +880,7 @@ class CommandRunnerTests(unittest.TestCase):
                 # can finish without leaving a process behind.
                 release_file.touch(exist_ok=True)
                 if pid_file.exists():
-                    child_pid = int(pid_file.read_text(encoding="ascii"))
+                    child_pid = self._read_pid(pid_file)
                     deadline = time.monotonic() + 1
                     while self._pid_is_running(child_pid) and time.monotonic() < deadline:
                         time.sleep(0.01)
@@ -906,10 +906,27 @@ class CommandRunnerTests(unittest.TestCase):
         self.assertEqual(outcome[0].code, "E123")  # type: ignore[union-attr]
 
     @staticmethod
+    def _read_pid(pid_file: Path, timeout: float = 5.0) -> int:
+        """Wait for the child to finish creating and writing its PID file."""
+        deadline = time.monotonic() + timeout
+        last_error: BaseException | None = None
+        while time.monotonic() < deadline:
+            try:
+                text = pid_file.read_text(encoding="ascii").strip()
+                if text:
+                    return int(text)
+            except (FileNotFoundError, ProcessLookupError, ValueError) as exc:
+                last_error = exc
+            time.sleep(0.01)
+        raise AssertionError(
+            f"PID file was not populated within {timeout}s: {pid_file} ({last_error})"
+        )
+
+    @staticmethod
     def _pid_is_running(pid: int) -> bool:
         try:
             contents = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return False
         end = contents.rfind(")")
         state = contents[end + 2 :].split()[0]
