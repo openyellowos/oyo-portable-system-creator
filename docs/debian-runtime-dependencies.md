@@ -1,6 +1,6 @@
 # Debian runtime command dependencies
 
-This note maps commands used by the application to Debian 13 (trixie) packages and states what the package metadata does—and does not—guarantee. The application package is `Architecture: all`; its runtime `Depends` are in [`debian/control`](../debian/control#L8-L13).
+This note maps commands used by the application to Debian 13 (trixie) packages and states what the package metadata does—and does not—guarantee. The application package is `Architecture: amd64`; its runtime `Depends` are in [`debian/control`](../debian/control#L8-L13).
 
 ## How to read the guarantee
 

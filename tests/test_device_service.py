@@ -477,6 +477,23 @@ class TargetSelectionSafetyTests(unittest.TestCase):
         )
         self.assertEqual(service.list_target_devices(), [])
 
+    def test_btrfs_metadata_uuid_mismatch_fails_closed(self) -> None:
+        disks = [{"name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "usb"}]
+        other_fsid = "22222222-3333-4444-5555-666666666666"
+        service = self.make_service(
+            f"/dev/sda2[/@] btrfs {other_fsid}",
+            {"sda2": "/dev/sda2 part\n/dev/sda disk\n"},
+            disks,
+            btrfs_members=["sda2"],
+        )
+        with self.assertRaises(AppError) as raised:
+            service.list_target_devices()
+        self.assertEqual(raised.exception.code, "E203")
+        self.assertIn(
+            "device list is unavailable",
+            raised.exception.message_params["reason"],
+        )
+
 
 
 if __name__ == "__main__":

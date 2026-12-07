@@ -840,9 +840,12 @@ firstboot 後に journald volatile を使う場合でも、実装時点では**�
 | E402 | fstab生成失敗 | 必須 | copy_service |
 | E501 | grub-install / update-grub失敗 | 必須 | boot_service |
 | E502 | initramfs更新失敗 | 必須 | boot_service |
+| E503 | grub.cfg更新失敗 | 必須 | boot_service |
 | E601 | firstboot準備失敗 | 必須 | firstboot_service |
 | E699 | cleanup失敗 | 警告 | workflow/chroot |
 | E999 | 想定外例外 | 必須 | controller/workflow |
+
+> CLI終了ステータスは0-255である。255を超えるコードはシェルでmod 256として観測される（例: E501=245, E502=246, E503=247, E601=89, E699=187, E999=231）。現行コード間に衝突はない。終了コード体系の変更は別途承認とする。
 
 ---
 
