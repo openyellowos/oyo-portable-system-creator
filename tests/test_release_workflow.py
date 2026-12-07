@@ -78,7 +78,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         upload = build.index("Upload validated release candidate")
         summary = build.index("Require administrator review before any Release operation")
         self.assertLess(upload, summary)
-        self.assertIn("actions/upload-artifact@v4", build)
+        self.assertIn(
+            "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+            build,
+        )
         self.assertIn("if-no-files-found: error", build)
         self.assertIn("no GitHub Release was created or published", build)
         self.assertIn("current remote tag still peels to the build commit", build)
