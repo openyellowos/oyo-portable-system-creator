@@ -173,7 +173,10 @@ class DebianPackagingTests(unittest.TestCase):
         self.assertIn("Polkit", read("docs/polkit-privilege-boundary.md"))
 
         workflow = read(".github/workflows/build-release.yml")
-        self.assertIn("actions/upload-artifact@v4", workflow)
+        self.assertIn(
+            "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+            workflow,
+        )
         self.assertNotRegex(workflow, r"(?i)gh\s+release\s+(create|upload|edit)")
 
 
