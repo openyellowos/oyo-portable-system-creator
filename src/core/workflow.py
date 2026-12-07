@@ -48,7 +48,6 @@ class Workflow:
         self.translate = build_translator(language)
 
     def precheck(self, state: ExecutionState) -> None:
-        self.device_service.check_os()
         self.device_service.check_root()
         encryption_enabled = bool(state.options.get("encryption_enabled"))
         self.device_service.check_required_commands(encryption_enabled=encryption_enabled)
@@ -101,6 +100,9 @@ class Workflow:
             try:
                 self._check_cancelled()
                 target_identity = state.metadata.get("_target_device_identity")
+                # Recheck USB transport and the mounted root's physical disks
+                # immediately before the destructive device operation.
+                self.device_service.validate_target_device(state.target_device or "")
                 self._assert_no_target_residuals(state.target_device or "", target_identity)
                 self._update_progress(state, 20, self.translate("workflow.partition.create"))
                 efi, boot, root = self.partition_service.prepare_device(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 
 from src.core.controller import Controller
 from src.core.errors import AppError, set_error_language, to_exit_code
@@ -42,8 +43,8 @@ def build_parser() -> argparse.ArgumentParser:
     def add_common(p: argparse.ArgumentParser) -> None:
         p.add_argument("--target", required=True)
         p.add_argument("--source")
-        p.add_argument("--yes", action="store_true")
-        p.add_argument("--force", action="store_true")
+        p.add_argument("--yes", action="store_true", help="Acknowledge irreversible erasure of the target USB")
+        p.add_argument("--force", action="store_true", help="Deprecated compatibility option; never bypasses safety checks")
         p.add_argument("--dry-run", action="store_true")
         p.add_argument("--verbose", action="store_true")
 
@@ -55,6 +56,20 @@ def build_parser() -> argparse.ArgumentParser:
 def run_cli(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.force:
+        print(
+            "Warning: --force is deprecated; it does not bypass device checks "
+            "or the --yes requirement.",
+            file=sys.stderr,
+        )
+    if not args.dry_run and not args.yes:
+        print(
+            "Refusing destructive operation without --yes. "
+            "This operation erases ALL DATA on the selected target device. "
+            f"Target: {args.target}",
+            file=sys.stderr,
+        )
+        return 2
     controller = build_controller(verbose=args.verbose)
     state = ExecutionState(
         mode=args.command,

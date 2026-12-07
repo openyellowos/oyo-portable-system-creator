@@ -1,12 +1,14 @@
 # oyo-portable-system-creator 実装タスク分解書 v1
 
+> 現行実装のパーティション構成は BIOS Boot Partition + ESP + /boot + root の4パーティションです。以下の初期設計にある2パーティション記述は履歴であり、現行仕様は README と実機受入試験手順を優先します。
+
 ## 0. 文書の位置づけ
 
 本書は、統合仕様書を**そのまま実装タスクへ落とし込める形**に再編成したものである。  
 目的は、開発者が「何を・どの順番で・どのファイルに・どの受け入れ条件で」実装するかを明確にすることである。
 
 - 対象バージョン: v1
-- 対象OS: **open.Yellow.os のみ**
+- 対象OS: **open.Yellow.os（正式サポート）。Debian 13は開発・互換性検証環境。OS名だけによる実行拒否はしない**
 - 実装方式: **Python 正本**
 - GUI: **PyQt6**
 - 配布形式: **Debian パッケージ (.deb)**
@@ -20,7 +22,7 @@
 v1 で実装する機能は以下に限定する。
 
 1. **現在のシステムを USB にコピーして portable system を作成する**
-2. **既存の portable USB を別の USB にバックアップする**
+2. **既存の portable USB を別の USB にバックアップする（実験的。v1.0.0の正式サポート範囲外）**
 3. **BIOS / UEFI 両対応の起動構成を作る**
 4. **USB 向け最適化を firstboot で適用する**
 5. **GUI と CLI の両方から同じコア処理を呼び出す**
@@ -29,7 +31,7 @@ v1 で実装する機能は以下に限定する。
 
 以下は v1 では実装しない。
 
-- open.Yellow.os 以外の一般 Debian / Ubuntu 対応
+- 一般 Debian / Ubuntu の正式サポート（Debian 13は開発・互換性検証環境）
 - 復元機能
 - 修復機能
 - LVM / mdraid / dm-crypt コピー元対応
@@ -37,7 +39,15 @@ v1 で実装する機能は以下に限定する。
 - 差分バックアップ
 - ネットワーク経由バックアップ
 
-### 1.3 完了判定の前提
+### 1.3 サポート方針
+
+- 正式サポート対象OSは open.Yellow.os とする。
+- Debian 13 は開発・互換性検証環境として扱い、OS名だけを理由に実行を拒否しない。
+- 実行可否は必須コマンド、対象構成、権限、マウント/暗号化状態、容量、安全性の検査で判断する。
+- 非暗号化root、アプリが作成するLUKS2暗号化root、UEFI、Legacy BIOS（x86_64）を正式サポート対象とする。
+- CLI `backup` は実験的機能とし、v1.0.0の正式サポート範囲外とする。安全性の基準は緩和しない。
+
+### 1.4 完了判定の前提
 
 v1 完了とみなす条件は以下。
 
@@ -153,7 +163,7 @@ oyo-portable-system-creator/
 - 容量見積り
 
 完了条件:
-- 非対応環境で停止できる
+- 必須コマンド・構成・安全性の不足で停止できる
 - システムディスクを選べない
 - 容量不足を検出できる
 
@@ -355,12 +365,12 @@ oyo-portable-system-creator/
 - `src/core/workflow.py`
 
 作業:
-- `/etc/os-release` 判定
+- OS名だけによる拒否は行わない
 - root 権限判定
 - 必須コマンド存在判定
 
 受け入れ条件:
-- 非対応OSで `E120`
+- `E120` は使用しない（OS名だけでは拒否しない）
 - root なしで `E121`
 - 必須コマンド不足で対応する致命エラー
 
@@ -818,12 +828,11 @@ firstboot 後に journald volatile を使う場合でも、実装時点では**�
 
 | コード | 意味 | 停止 | 実装箇所 |
 |---|---|---:|---|
-| E120 | 非対応OS | 必須 | device_service |
 | E121 | root権限不足 | 必須 | device_service |
 | E122 | 必須コマンド不足 | 必須 | device_service |
 | E201 | コピー先デバイス不正 | 必須 | device_service |
 | E202 | 容量不足 | 必須 | device_service |
-| E203 | root disk / 危険デバイス選択 | 必須 | device_service |
+| E203 | root disk / root解決不能 / 危険デバイス選択 | 必須 | device_service |
 | E301 | パーティション作成失敗 | 必須 | partition_service |
 | E302 | mkfs失敗 | 必須 | partition_service |
 | E303 | mount失敗 | 必須 | partition_service |
@@ -843,17 +852,17 @@ firstboot 後に journald volatile を使う場合でも、実装時点では**�
 
 1. open.Yellow.os 上で GUI から create が完走する
 2. open.Yellow.os 上で CLI から create が完走する
-3. 既存 portable USB を backup できる
+3. 既存 portable USB を backup できる（実験的。v1.0.0の正式サポート範囲外）
 4. 作成した USB が BIOS で起動する
 5. 作成した USB が UEFI で起動する
 6. firstboot が一度だけ実行される
 
 ### 9.2 異常系
 
-1. open.Yellow.os 以外で `E120`
+1. 必須コマンド・構成の不足で `E122` / `E125` 等
 2. root なしで `E121`
 3. 必須コマンド不足で `E122`
-4. root disk 選択で `E203`
+4. root disk 選択または root 解決不能で `E203`
 5. 容量不足で `E202`
 6. rsync 失敗で `E401`
 7. grub 失敗で `E501`
