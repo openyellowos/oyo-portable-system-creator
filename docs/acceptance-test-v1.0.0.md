@@ -117,6 +117,21 @@ cat "$HOME/.oyo-v100-nonenc-test"
 - 期待: 再起動後も同一内容が読める。
 - 証跡: 起動モード、`findmnt`、`lsblk`、保存/再読出しの出力。
 
+### T2b: 非暗号化 USB の Legacy BIOS 起動
+
+- ファームウェアを Legacy BIOS（CSM）に切り替え、非暗号化 USB から起動する。
+- 起動後:
+
+```bash
+[ -d /sys/firmware/efi ] && echo UEFI || echo LEGACY
+findmnt -no SOURCE,FSTYPE,TARGET /
+lsblk -dn -o PATH,MODEL,SERIAL,TRAN /dev/sda
+cat "$HOME/.oyo-v100-nonenc-test"
+```
+
+- 期待: Legacy BIOS、root が USB 上の ext4、USB のモデル/シリアル一致、T2 で保存したファイルが読める。
+- 証跡: 上記出力、ファームウェア設定画面の写真（任意）。
+
 ### T3: LUKS2 暗号化 USB の GUI 作成
 
 - GUI で暗号化を有効にし、パスフレーズを入力（確認用も一致させる）。
@@ -227,7 +242,7 @@ ls -d /tmp/oyo-portable-* 2>/dev/null || true
 
 ## 8. 受入基準
 
-- T0〜T5 が PASS。
+- T0〜T5（T2b を含む）が PASS。
 - T6 は `--dry-run`、`--yes` なし拒否、`--force` 単独拒否、`--yes` 作成が PASS。
 - T7 で通常終了・キャンセル後にマウント、マッパー、作業ディレクトリが残らない。
 - T8 を実施した場合、破壊的操作前に拒否される。
