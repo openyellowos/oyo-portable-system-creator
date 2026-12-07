@@ -7,9 +7,11 @@ open.Yellow.os 用の portable USB 作成ツールです（v1）。正式サポ�
 ## 使い方（CLI）
 
 ```bash
-python3 -m src.main create --target /dev/sdX --yes --force
-python3 -m src.main backup --source /mnt/src-root --target /dev/sdY --yes --force
+sudo python3 -m src.main create --target /dev/sdX --yes
+sudo python3 -m src.main backup --source /mnt/src-root --target /dev/sdY --yes
 ```
+
+非dry-runの`create`/`backup`では、`--yes` は対象USBの全データ消去を明示的に承認する必須オプションです。`--force` は旧コマンドとの互換用で非推奨であり、`--yes` の代替にはならず、デバイス・マウント・暗号化などの安全検査も迂回しません。
 
 ## GUI
 
