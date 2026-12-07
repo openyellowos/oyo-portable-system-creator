@@ -21,7 +21,7 @@ CLI `backup` の E2E は本試験の対象外とする（実験的機能、v1.0.
 
 ## 2. 前提と禁止事項
 
-- 本手順は、PR #37/#38/#39/#40（および承認済みの追加変更）を統合したmainの固定SHAから、標準環境（GitHub Actions `build-rc.yml`）でビルドしたRCパッケージを前提とする。PR32の文書のみを含むビルドでは、T6の`--yes`拒否やE203のroot解決不能停止は成立しない。
+- 本手順は、PR #37/#38/#39/#40 と PR #41のArchitecture amd64を含む承認済みmainの固定SHAから、標準環境（GitHub Actions `build-rc.yml`）でビルドしたRCパッケージを前提とする。PR32の文書のみを含むビルドでは、T6の`--yes`拒否やE203のroot解決不能停止は成立しない。
 - インストール済みの公式 open.Yellow.os（実ブロックデバイス上の root）から起動した実機（x86_64）を使用する。live/overlay/tmpfs 起動では root 物理ディスクを解決できず E203 で停止するため、インストール済み環境を使用する。Debian 13 は開発・互換性検証環境であり、正式受入は open.Yellow.os で行う。
 - 試験用 USB は事前にモデル・容量・シリアルを記録し、全データ消去の承認を得る。
 - 内蔵 OS ディスク、業務データ、バックアップ専用ディスクを対象にしない。
@@ -34,7 +34,8 @@ CLI `backup` の E2E は本試験の対象外とする（実験的機能、v1.0.
 
 ```bash
 # 作業ディレクトリで、RCビルドから取得した成果物を展開
-DEB="$(ls oyo-portable-system-creator_1.0.0_*.deb)"
+DEB="oyo-portable-system-creator_1.0.0_amd64.deb"
+[[ -f "$DEB" ]] || { echo "missing $DEB"; exit 1; }
 sha256sum "$DEB"
 sha256sum oyo-portable-system-creator_1.0.0.dsc
 sha256sum oyo-portable-system-creator_1.0.0.tar.xz
@@ -47,7 +48,7 @@ cat manifest.json
 # パッケージ同一性
 dpkg-deb --field "$DEB" \
   Package Version Architecture
-# 期待: Package=oyo-portable-system-creator, Version=1.0.0, Architecture=all または amd64（RCのビルド元mainに依存）
+# 期待: Package=oyo-portable-system-creator, Version=1.0.0, Architecture=amd64
 ```
 
 記録: 成果物名、SHA-256、manifest の tag/commit、照合結果、実施日時。
@@ -55,7 +56,7 @@ dpkg-deb --field "$DEB" \
 ## 4. インストール
 
 ```bash
-sudo apt install --reinstall ./oyo-portable-system-creator_1.0.0_*.deb
+sudo apt install --reinstall "./$DEB"
 dpkg-query -W -f='${Package} ${Version}\n' oyo-portable-system-creator
 # 期待: oyo-portable-system-creator 1.0.0
 ```
