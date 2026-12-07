@@ -21,7 +21,8 @@ exact-tag CI の manifest と Actions artifact を使用する。ローカルビ
 
 ```bash
 # 作業ディレクトリで、exact-tag CI から取得した成果物を展開
-sha256sum oyo-portable-system-creator_1.0.0_all.deb
+DEB="$(ls oyo-portable-system-creator_1.0.0_*.deb)"
+sha256sum "$DEB"
 sha256sum oyo-portable-system-creator_1.0.0.dsc
 sha256sum oyo-portable-system-creator_1.0.0.tar.xz
 sha256sum oyo-portable-system-creator_1.0.0_amd64.changes
@@ -31,9 +32,9 @@ sha256sum oyo-portable-system-creator_1.0.0_amd64.buildinfo
 cat manifest.json
 
 # パッケージ同一性
-dpkg-deb --field oyo-portable-system-creator_1.0.0_all.deb \
+dpkg-deb --field "$DEB" \
   Package Version Architecture
-# 期待: Package=oyo-portable-system-creator, Version=1.0.0, Architecture=all
+# 期待: Package=oyo-portable-system-creator, Version=1.0.0, Architecture=all または amd64（RCのビルド元mainに依存）
 ```
 
 記録: 成果物名、SHA-256、manifest の tag/commit、照合結果、実施日時。
@@ -41,7 +42,7 @@ dpkg-deb --field oyo-portable-system-creator_1.0.0_all.deb \
 ## 4. インストール
 
 ```bash
-sudo apt install --reinstall ./oyo-portable-system-creator_1.0.0_all.deb
+sudo apt install --reinstall ./oyo-portable-system-creator_1.0.0_*.deb
 dpkg-query -W -f='${Package} ${Version}\n' oyo-portable-system-creator
 # 期待: oyo-portable-system-creator 1.0.0
 ```

@@ -489,6 +489,10 @@ class TargetSelectionSafetyTests(unittest.TestCase):
         with self.assertRaises(AppError) as raised:
             service.list_target_devices()
         self.assertEqual(raised.exception.code, "E203")
+        self.assertIn(
+            "device list is unavailable",
+            raised.exception.message_params["reason"],
+        )
 
 
 

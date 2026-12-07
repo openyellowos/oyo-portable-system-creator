@@ -176,6 +176,20 @@ class DebianPackagingTests(unittest.TestCase):
         self.assertIn("actions/upload-artifact@v4", workflow)
         self.assertNotRegex(workflow, r"(?i)gh\s+release\s+(create|upload|edit)")
 
+    def test_release_package_metadata_matches_confirmed_values(self):
+        control = read("debian/control")
+        self.assertIn(
+            "Maintainer: open.Yellow.os Team <solution92001@gmail.com>",
+            control,
+        )
+        self.assertIn("Architecture: amd64", control)
+
+        copyright_file = read("debian/copyright")
+        self.assertIn("Source: https://github.com/openyellowos/oyo-portable-system-creator", copyright_file)
+        self.assertIn("Copyright: 2026 open.Yellow.os", copyright_file)
+        self.assertIn("License: MIT", copyright_file)
+        self.assertIn("Permission is hereby granted", copyright_file)
+
 
 if __name__ == "__main__":
     unittest.main()
