@@ -1,0 +1,107 @@
+name: Build pre-tag release candidate
+
+on:
+  push:
+    branches:
+      - ci/pretag-rc-build
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit SHA or branch to build (default: main)"
+        required: false
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  build_rc:
+    name: Build and validate release candidate (no tag or Release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out requested ref
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.ref || 'main' }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Pin source commit
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse --verify 'HEAD^{commit}')"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Pinned source to $commit"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential devscripts debhelper dpkg-dev dh-python python3 python3-pyqt6 rsync
+
+      - name: Run offline tests (no skips)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: /usr/bin/python3 scripts/run_release_tests.py
+
+      - name: Compile Python
+        run: |
+          /usr/bin/python3 -m compileall -q src tests scripts
+          find src tests scripts -type d -name __pycache__ -prune -exec rm -rf {} +
+
+      - name: Build Debian source and binary packages
+        run: dpkg-buildpackage -us -uc
+
+      - name: Stage candidate artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-bundle/assets
+          shopt -s nullglob
+          candidates=(../*.deb ../*.changes ../*.buildinfo ../*.dsc ../*.tar.*)
+          if (( ${#candidates[@]} == 0 )); then
+            echo "No Debian build outputs were produced" >&2
+            exit 1
+          fi
+          cp -- "${candidates[@]}" release-bundle/assets/
+
+      - name: Validate candidate identity and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' \
+            > "$RUNNER_TEMP/existing-release-tags.txt"
+          /usr/bin/python3 scripts/release_gate.py \
+            --tag v1.0.0 \
+            --tag-commit "${{ steps.pin.outputs.commit }}" \
+            --checkout-commit "$(git rev-parse --verify 'HEAD^{commit}')" \
+            --changelog debian/changelog \
+            --artifacts release-bundle/assets \
+            --manifest-output release-bundle/manifest.json \
+            --release-tags-file "$RUNNER_TEMP/existing-release-tags.txt"
+
+      - name: Upload release candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rc-v1.0.0-${{ steps.pin.outputs.commit }}
+          path: release-bundle/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Summarize
+        run: |
+          {
+            echo "## Pre-tag release candidate"
+            echo
+            echo "Source commit: \`${{ steps.pin.outputs.commit }}\`"
+            echo "Version: \`1.0.0\` (from debian/changelog)"
+            echo "No Git tag or GitHub Release was created."
+            echo "Artifact: \`rc-v1.0.0-${{ steps.pin.outputs.commit }}\` (7-day retention)"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -69,6 +69,8 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 
 [リリース追跡Issue #31](https://github.com/openyellowos/oyo-portable-system-creator/issues/31)に従い、次を満たすまでタグ作成・公開を行わないでください。
 
+タグ作成前に、承認済みmainの固定SHAから標準環境（`build-rc.yml`）でRCパッケージをビルドし、責任者の公式open.Yellow.os実機受入を完了してください。以下はその後のゲート記録です。
+
 1. **LUKS2とLegacy BIOSの現行候補版回帰実機確認は2026-12-05にPASS。** #10・#11・#28の残存リスクは2026-12-06に製品責任者が[Issue #31で正式に受容](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7455665897)。この受容は各Issueの修正完了・クローズ、独立レビュー免除、タグ・Release公開許可ではありません。
 2. `v1.0.0`と`debian/changelog`の版、Debian distribution、公開用ノートを独立レビューし、mainへ承認済みの変更だけを統合する。
 3. GitHubのActive Tag Ruleset `protect-release-tags`（ID: 28660228）が`refs/tags/v*`を対象とし、更新・削除禁止、除外なし、**管理者画面でBypass listが空**であることを確認する。
