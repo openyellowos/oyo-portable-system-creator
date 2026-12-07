@@ -21,6 +21,8 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 
 ## v1.0.0の正式サポート対象
 
+本文書の受入結果は、PR #37/#38/#39/#40 を統合した承認済みmainを前提とします。
+
 - **正式サポートOSはopen.Yellow.os**。Debian 13は開発・互換性検証環境として扱い、OS名だけを理由に実行を拒否しません。実行可否は必須コマンド、構成、権限、マウント/暗号化状態、容量、安全性の検査で判断します。
 - **非暗号化root（ext4）およびアプリが作成するLUKS2暗号化root**。LUKS2の場合は暗号化領域を開いた後にrootをext4として利用し、ESPと独立した`/boot`は暗号化の対象外です。
 - **UEFIおよびLegacy BIOS起動（x86_64）**。GPT上にBIOS Boot PartitionとEFI System Partitionを用意し、GRUBの`i386-pc`と`x86_64-efi`の両起動方式に対応します。
@@ -40,7 +42,7 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 | Debianパッケージのビルド・導入 | PASS | 0.6.2（PR #30統合後）とローカル1.0.0候補deb（SHA-256再確認、0.6.2→1.0.0更新） / Debian 13.8、x86_64 |
 | 専用Polkit認証とGUI起動 | PASS | 0.6.2（PR #30統合後）と1.0.0候補deb / Wayland上のX11/XWayland互換経路 |
 | USB検出と非破壊診断 | PASS | 0.6.2と1.0.0候補deb / Transcend TS128GESD310C, 119.2 GiB |
-| 非暗号化Portable USBのGUI作成 | PASS | PR #30統合後0.6.2ビルド / GPT、ESP/FAT32、/boot/ext4、root/ext4 |
+| 非暗号化Portable USBのGUI作成 | PASS | PR #30統合後0.6.2ビルド / GPT、BIOS Boot Partition、ESP/FAT32、/boot/ext4、root/ext4 |
 | 作成正常終了後のマウント・作業用一時ディレクトリ解放 | PASS | 今回のUSB作成正常系 |
 | 非暗号化USBからのUEFI起動 | PASS | PR #30統合後0.6.2ビルド / 同一テストPC、root=/dev/sdb4 (ext4, rw) |
 | 非暗号化USBでの再起動後のデータ保持 | PASS | PR #30統合後0.6.2ビルド / 同一USB・PC |

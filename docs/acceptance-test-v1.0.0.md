@@ -86,6 +86,7 @@ oyo-portable-system-creator
 
 ```bash
 lsblk -o NAME,PATH,SIZE,FSTYPE,MOUNTPOINTS /dev/sdX
+sudo parted -s /dev/sdX print
 findmnt -rn -o SOURCE,TARGET | grep -E '/dev/sdX|/tmp/oyo-portable-' || true
 sudo cryptsetup status oyoport-cryptroot 2>&1 || true
 ls -d /tmp/oyo-portable-* 2>/dev/null || true
@@ -150,7 +151,7 @@ for p in \
 done
 ```
 
-MISSING がある場合は作成せず中止し、公式 open.Yellow.os の initramfs 構成を報告する。
+MISSING または実行ビット（x）がないファイルがある場合は作成せず中止し、公式 open.Yellow.os の initramfs 構成を報告する。
 - 作成完了まで待つ。
 - 作成後:
 
@@ -158,6 +159,7 @@ MISSING がある場合は作成せず中止し、公式 open.Yellow.os の init
 sudo blkid -o value -s TYPE /dev/sdX4   # 期待: crypto_LUKS
 sudo cryptsetup luksDump /dev/sdX4 | sed -n '1,12p'  # 期待: Version: 2
 sudo cryptsetup status oyoport-cryptroot 2>&1 || true # 期待: inactive
+lsblk -o NAME,PATH,SIZE,FSTYPE,MOUNTPOINTS /dev/sdX
 findmnt -rn -o SOURCE,TARGET | grep -E '/dev/sdX|/dev/mapper' || true
 ```
 
