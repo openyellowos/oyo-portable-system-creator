@@ -1,5 +1,18 @@
 # v1.0.0 実機受入試験手順
 
+## 0. リリース順序
+
+1. 承認済み変更をmainへ統合する。
+2. mainの固定SHAから標準環境（GitHub Actions `build-rc.yml`）でRCパッケージをビルドする。
+3. RCパッケージとSHA-256、ソースSHA、CI結果を提示する。
+4. 責任者が公式open.Yellow.os環境で本受入試験を実施する。
+5. 実機試験合格後、別途承認を得て`v1.0.0`タグを作成する。
+6. exact-tag CIで正式成果物を生成・照合する。
+7. 正式成果物の最終動作確認を行う。
+8. 別途承認後にReleaseを公開する。
+
+**実機試験合格前に`v1.0.0`タグを作成しない。**
+
 ## 1. 目的と範囲
 
 open.Yellow.os Portable System Creator v1.0.0 の正式リリース候補を、公式 open.Yellow.os 環境で受け入れるための手順を定める。対象は GUI/CLI の USB 作成、非暗号化 root、LUKS2 暗号化 root、UEFI/Legacy BIOS 起動、データ永続化、安全停止とリソース解放とする。
@@ -8,7 +21,7 @@ CLI `backup` の E2E は本試験の対象外とする（実験的機能、v1.0.
 
 ## 2. 前提と禁止事項
 
-- 本手順は、PR #37/#38/#39/#40 を統合した承認済みmainから作成したexact-tag成果物を前提とする。PR32の文書のみを含むビルドでは、T6の`--yes`拒否やE203のroot解決不能停止は成立しない。
+- 本手順は、PR #37/#38/#39/#40 と PR #41のArchitecture amd64を含む承認済みmainの固定SHAから、標準環境（GitHub Actions `build-rc.yml`）でビルドしたRCパッケージを前提とする。PR32の文書のみを含むビルドでは、T6の`--yes`拒否やE203のroot解決不能停止は成立しない。
 - インストール済みの公式 open.Yellow.os（実ブロックデバイス上の root）から起動した実機（x86_64）を使用する。live/overlay/tmpfs 起動では root 物理ディスクを解決できず E203 で停止するため、インストール済み環境を使用する。Debian 13 は開発・互換性検証環境であり、正式受入は open.Yellow.os で行う。
 - 試験用 USB は事前にモデル・容量・シリアルを記録し、全データ消去の承認を得る。
 - 内蔵 OS ディスク、業務データ、バックアップ専用ディスクを対象にしない。
@@ -17,11 +30,13 @@ CLI `backup` の E2E は本試験の対象外とする（実験的機能、v1.0.
 
 ## 3. 成果物と SHA-256 の確認
 
-exact-tag CI の manifest と Actions artifact を使用する。ローカルビルドや過去の候補 deb を正式成果物として扱わない。
+標準環境のRCビルド（`build-rc.yml`）のmanifestとActions artifactを使用する。ローカルtoolchainのpatchやbuild-dependency skipで作成したdebはRCとして扱わない。実機合格後にexact-tag CIで正式成果物を生成し、同じSHA照合を再実施する。
 
 ```bash
-# 作業ディレクトリで、exact-tag CI から取得した成果物を展開
-sha256sum oyo-portable-system-creator_1.0.0_all.deb
+# 作業ディレクトリで、RCビルドから取得した成果物を展開
+DEB="oyo-portable-system-creator_1.0.0_amd64.deb"
+[[ -f "$DEB" ]] || { echo "missing $DEB"; exit 1; }
+sha256sum "$DEB"
 sha256sum oyo-portable-system-creator_1.0.0.dsc
 sha256sum oyo-portable-system-creator_1.0.0.tar.xz
 sha256sum oyo-portable-system-creator_1.0.0_amd64.changes
@@ -31,9 +46,9 @@ sha256sum oyo-portable-system-creator_1.0.0_amd64.buildinfo
 cat manifest.json
 
 # パッケージ同一性
-dpkg-deb --field oyo-portable-system-creator_1.0.0_all.deb \
+dpkg-deb --field "$DEB" \
   Package Version Architecture
-# 期待: Package=oyo-portable-system-creator, Version=1.0.0, Architecture=all
+# 期待: Package=oyo-portable-system-creator, Version=1.0.0, Architecture=amd64
 ```
 
 記録: 成果物名、SHA-256、manifest の tag/commit、照合結果、実施日時。
@@ -41,7 +56,7 @@ dpkg-deb --field oyo-portable-system-creator_1.0.0_all.deb \
 ## 4. インストール
 
 ```bash
-sudo apt install --reinstall ./oyo-portable-system-creator_1.0.0_all.deb
+sudo apt install --reinstall "./$DEB"
 dpkg-query -W -f='${Package} ${Version}\n' oyo-portable-system-creator
 # 期待: oyo-portable-system-creator 1.0.0
 ```
