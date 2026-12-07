@@ -37,12 +37,18 @@ ENCRYPTION_REQUIRED_COMMANDS = [
 
 
 class DeviceService:
-    def __init__(self, runner: CommandRunner, logger: AppLogger) -> None:
+    def __init__(
+        self,
+        runner: CommandRunner,
+        logger: AppLogger,
+        *,
+        btrfs_sysfs_root: Path | None = None,
+        dev_root: Path | None = None,
+    ) -> None:
         self.runner = runner
         self.logger = logger
-
-    def check_os(self) -> None:
-        return None
+        self.btrfs_sysfs_root = btrfs_sysfs_root or Path("/sys/fs/btrfs")
+        self.dev_root = dev_root or Path("/dev")
 
     def check_root(self) -> None:
         if os.geteuid() != 0:
@@ -58,29 +64,30 @@ class DeviceService:
 
     def list_target_devices(self) -> list[dict]:
         result = self.runner.run(
-            ["lsblk", "--json", "-b", "-o", "NAME,PATH,TYPE,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL"],
+            ["lsblk", "--json", "-b", "-o", "NAME,PATH,TYPE,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL,SERIAL"],
             check=True,
         )
         data = json.loads(result.stdout)
         devices = []
-        root_disk = self._root_disk_path()
+        root_disks = self._root_disk_paths()
         for item in data.get("blockdevices", []):
             if item.get("type") != "disk":
                 continue
             path = item.get("path") or f"/dev/{item['name']}"
-            if path == root_disk:
+            if path in root_disks:
                 continue
-            removable = bool(item.get("rm")) or bool(item.get("hotplug")) or item.get("tran") == "usb"
-            if removable:
+            # A hot-plug SATA disk or removable internal card is not a USB
+            # drive. Neither RM nor HOTPLUG is proof of USB transport.
+            if str(item.get("tran") or "").lower() == "usb":
                 devices.append(item)
         return devices
 
     def validate_target_device(self, target_device: str) -> None:
+        root_disks = self._root_disk_paths()
+        if target_device in root_disks:
+            raise AppError.translated("E203", "error.system_disk_not_allowed")
         candidates = self.list_target_devices()
         candidate_paths = {(d.get("path") or f"/dev/{d['name']}") for d in candidates}
-        root_disk = self._root_disk_path()
-        if target_device == root_disk:
-            raise AppError.translated("E203", "error.system_disk_not_allowed")
         if target_device not in candidate_paths:
             raise AppError.translated("E201", "error.invalid_target_device")
 
@@ -141,21 +148,120 @@ class DeviceService:
                 return int(item.get("size") or 0)
         raise AppError.translated("E201", "error.target_device_not_found", target_device=target_device)
 
-    def _root_disk_path(self) -> str:
-        result = self.runner.run(["findmnt", "-n", "-o", "SOURCE", "/"], check=True)
-        root_source = result.stdout.strip()
-        if root_source.startswith("/dev/"):
-            parent = self.runner.run(["lsblk", "-n", "-o", "PKNAME", root_source], check=False).stdout.strip()
-            if parent:
-                return f"/dev/{parent}"
-            # Fallback for environments where PKNAME is unavailable.
-            if re.match(r"^/dev/(nvme\dn\d+)p\d+$", root_source):
-                return re.sub(r"p\d+$", "", root_source)
-            if re.match(r"^/dev/(mmcblk\d+)p\d+$", root_source):
-                return re.sub(r"p\d+$", "", root_source)
-            if root_source[-1].isdigit():
-                return root_source.rstrip("0123456789")
-        return root_source
+    def _root_disk_paths(self) -> set[str]:
+        """Resolve the mounted root to every physical disk it depends on.
+
+        btrfs can span multiple devices without a block-layer parent
+        relationship. In addition to the block ancestry, use the kernel's
+        btrfs FSID device list so every member disk is excluded. When any
+        member cannot be resolved, fail closed instead of guessing.
+        """
+        result = self.runner.run(
+            ["findmnt", "-n", "-o", "SOURCE,FSTYPE,UUID", "/"],
+            check=False,
+        )
+        if getattr(result, "returncode", 0) != 0:
+            raise self._root_unresolved("could not inspect the mounted root")
+        fields = (result.stdout or "").strip().rsplit(None, 2)
+        if len(fields) != 3:
+            raise self._root_unresolved("unexpected findmnt output")
+        root_source, fstype, fs_uuid = fields
+        # findmnt appends a bracketed subvolume to some btrfs device sources.
+        root_device = re.sub(r"\[[^]]*\]$", "", root_source)
+        if not root_device.startswith("/dev/"):
+            raise self._root_unresolved("the mounted root is not a block device")
+
+        if fstype.strip().lower() == "btrfs":
+            return self._btrfs_root_disk_paths(fs_uuid)
+        return self._block_ancestor_disks(Path(root_device))
+
+    @staticmethod
+    def _root_unresolved(reason: str) -> AppError:
+        return AppError.translated(
+            "E203", "error.root_device_unresolved", reason=reason
+        )
+
+    def _btrfs_root_disk_paths(self, fs_uuid: str) -> set[str]:
+        fsid = fs_uuid.strip().lower()
+        if not re.fullmatch(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+            fsid,
+        ):
+            raise self._root_unresolved("btrfs FSID is unavailable or invalid")
+        devices_dir = self.btrfs_sysfs_root / fsid / "devices"
+        try:
+            names = sorted(entry.name for entry in devices_dir.iterdir())
+        except OSError as exc:
+            raise self._root_unresolved(
+                f"btrfs device list is unavailable: {exc}"
+            ) from exc
+        if not names:
+            raise self._root_unresolved("btrfs reports no member devices")
+
+        devinfo = self.btrfs_sysfs_root / fsid / "devinfo"
+        try:
+            devinfo_entries = list(devinfo.iterdir())
+        except OSError as exc:
+            raise self._root_unresolved(
+                f"btrfs device metadata is unavailable: {exc}"
+            ) from exc
+        if not devinfo_entries or any(not entry.is_dir() for entry in devinfo_entries):
+            raise self._root_unresolved("btrfs device metadata is incomplete")
+        for entry in devinfo_entries:
+            flag = entry / "missing"
+            if not flag.is_file():
+                raise self._root_unresolved(
+                    f"btrfs device metadata is incomplete: {entry.name}"
+                )
+            try:
+                value = flag.read_text(encoding="ascii").strip()
+            except OSError as exc:
+                raise self._root_unresolved(
+                    f"could not inspect btrfs member state: {exc}"
+                ) from exc
+            if value not in {"0", "1"}:
+                raise self._root_unresolved(
+                    f"unexpected btrfs member state: {entry.name}={value!r}"
+                )
+            if value != "0":
+                raise self._root_unresolved(
+                    f"btrfs member is missing: {entry.name}"
+                )
+        if len(names) != len(devinfo_entries):
+            raise self._root_unresolved(
+                "btrfs device list and devinfo disagree"
+            )
+
+        disks: set[str] = set()
+        for name in names:
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in {".", ".."}:
+                raise self._root_unresolved(f"unsafe btrfs member name: {name}")
+            member = self.dev_root / name
+            if not member.exists():
+                raise self._root_unresolved(f"btrfs member is not present: {member}")
+            disks.update(self._block_ancestor_disks(member))
+        if not disks:
+            raise self._root_unresolved("btrfs member disks could not be resolved")
+        return disks
+
+    def _block_ancestor_disks(self, device: Path) -> set[str]:
+        result = self.runner.run(
+            ["lsblk", "--inverse", "--raw", "--noheadings", "--paths",
+             "--output", "PATH,TYPE", str(device)],
+            check=False,
+        )
+        if getattr(result, "returncode", 0) != 0:
+            raise self._root_unresolved(
+                f"could not inspect block ancestry for {device}"
+            )
+        disks: set[str] = set()
+        for line in (result.stdout or "").splitlines():
+            fields = line.split()
+            if len(fields) == 2 and fields[1] == "disk" and fields[0].startswith("/dev/"):
+                disks.add(fields[0])
+        if not disks:
+            raise self._root_unresolved(f"no physical disk found for {device}")
+        return disks
 
     @staticmethod
     def _format_gib(size_bytes: int) -> str:

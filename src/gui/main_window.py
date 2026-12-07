@@ -429,9 +429,13 @@ class MainWindow(QMainWindow):
         path = device.get("path") or f"/dev/{device['name']}"
         size = int(device.get("size") or 0) / (1024**3)
         device_name = self._device_name(device)
-        if device_name:
-            return f"{path}({device_name})   {size:.1f}GiB"
-        return f"{path}   {size:.1f}GiB"
+        serial = str(device.get("serial") or "").strip()
+        transport = str(device.get("tran") or "").strip()
+        identity = " ".join(part for part in [device_name, serial] if part)
+        suffix = f" [{transport.upper()}]" if transport else ""
+        if identity:
+            return f"{path}({identity})   {size:.1f}GiB{suffix}"
+        return f"{path}   {size:.1f}GiB{suffix}"
 
     def _device_name(self, device: dict | None) -> str:
         if not device:

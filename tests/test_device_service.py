@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import unittest
+import json
 import stat
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -47,9 +50,6 @@ class DeviceServiceTests(unittest.TestCase):
             "容量確認: target=/dev/sdb size=119.2 GiB required=106.3 GiB",
         )
 
-    def test_check_os_does_not_require_openyellow(self) -> None:
-        self.service.check_os()
-
     def test_target_device_identity_captures_block_number_and_diskseq(self) -> None:
         with patch("src.services.device_service.os.stat", return_value=SimpleNamespace(
             st_mode=stat.S_IFBLK, st_rdev=123
@@ -79,6 +79,284 @@ class DeviceServiceTests(unittest.TestCase):
 
                 self.assertEqual(raised.exception.code, "E122")
                 self.assertEqual(raised.exception.message_params["commands"], missing_command)
+
+
+class TargetSelectionSafetyTests(unittest.TestCase):
+    FSID = "11111111-2222-3333-4444-555555555555"
+
+    def make_service(
+        self,
+        root_line: str,
+        ancestry: dict[str, str],
+        disks: list[dict],
+        *,
+        btrfs_members: list[str] | None = None,
+        dev_members: list[str] | None = None,
+        missing_members: list[str] | None = None,
+        extra_devinfo: int = 0,
+        omit_devinfo_missing: bool = False,
+    ) -> DeviceService:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        sysfs = base / "sys"
+        dev = base / "dev"
+        dev.mkdir(parents=True)
+        if btrfs_members is not None:
+            devices_dir = sysfs / self.FSID / "devices"
+            devices_dir.mkdir(parents=True)
+            for member in btrfs_members:
+                (devices_dir / member).write_text("", encoding="ascii")
+            for member in dev_members if dev_members is not None else btrfs_members:
+                (dev / member).write_text("", encoding="ascii")
+            devinfo = sysfs / self.FSID / "devinfo"
+            for index, _member in enumerate(btrfs_members, start=1):
+                (devinfo / str(index)).mkdir(parents=True, exist_ok=True)
+                (devinfo / str(index) / "missing").write_text(
+                    "0", encoding="ascii"
+                )
+            next_index = len(btrfs_members) + 1
+            for index, _member in enumerate(
+                missing_members or [], start=next_index
+            ):
+                (devinfo / str(index)).mkdir()
+                (devinfo / str(index) / "missing").write_text(
+                    "1", encoding="ascii"
+                )
+            for index in range(extra_devinfo):
+                entry = devinfo / str(100 + index)
+                entry.mkdir()
+                (entry / "missing").write_text("0", encoding="ascii")
+            if omit_devinfo_missing:
+                (devinfo / "999").mkdir()
+
+        class Runner:
+            def run(self, command: list[str], check: bool = True):
+                if command[:2] == ["findmnt", "-n"]:
+                    return SimpleNamespace(stdout=root_line + "\n", returncode=0)
+                if command[:2] == ["lsblk", "--inverse"]:
+                    name = Path(command[-1]).name
+                    return SimpleNamespace(stdout=ancestry.get(name, ""), returncode=0)
+                if command[:2] == ["lsblk", "--json"]:
+                    return SimpleNamespace(
+                        stdout=json.dumps({"blockdevices": disks}), returncode=0
+                    )
+                raise AssertionError(f"unexpected command: {command}")
+
+        return DeviceService(  # type: ignore[arg-type]
+            Runner(), DummyLogger(), btrfs_sysfs_root=sysfs, dev_root=dev
+        )
+
+    def btrfs_line(self, source: str = "/dev/sda2[/@]") -> str:
+        return f"{source} btrfs {self.FSID}"
+
+    def test_btrfs_root_excludes_system_disk_and_internal_hotplug(self) -> None:
+        disks = [
+            {"name": "sda", "path": "/dev/sda", "type": "disk",
+             "tran": "sata", "hotplug": 1, "rm": 0},
+            {"name": "sdc", "path": "/dev/sdc", "type": "disk",
+             "tran": "sata", "hotplug": 1, "rm": 1},
+            {"name": "sdb", "path": "/dev/sdb", "type": "disk",
+             "tran": "usb", "hotplug": 0, "rm": 0, "serial": "TESTUSB"},
+        ]
+        service = self.make_service(
+            self.btrfs_line(),
+            {"sda2": "/dev/sda2 part\n/dev/sda disk\n"},
+            disks,
+            btrfs_members=["sda2"],
+        )
+        self.assertEqual([x["path"] for x in service.list_target_devices()], ["/dev/sdb"])
+        with self.assertRaises(AppError) as root_error:
+            service.validate_target_device("/dev/sda")
+        self.assertEqual(root_error.exception.code, "E203")
+        with self.assertRaises(AppError) as internal_error:
+            service.validate_target_device("/dev/sdc")
+        self.assertEqual(internal_error.exception.code, "E201")
+        service.validate_target_device("/dev/sdb")
+
+    def test_btrfs_multidevice_root_excludes_usb_member(self) -> None:
+        disks = [
+            {"name": "sda", "path": "/dev/sda", "type": "disk", "tran": "sata"},
+            {"name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "usb"},
+            {"name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb"},
+        ]
+        service = self.make_service(
+            self.btrfs_line(),
+            {
+                "sda2": "/dev/sda2 part\n/dev/sda disk\n",
+                "sdb2": "/dev/sdb2 part\n/dev/sdb disk\n",
+            },
+            disks,
+            btrfs_members=["sda2", "sdb2"],
+        )
+        self.assertEqual([x["path"] for x in service.list_target_devices()], ["/dev/sdc"])
+        with self.assertRaises(AppError) as raised:
+            service.validate_target_device("/dev/sdb")
+        self.assertEqual(raised.exception.code, "E203")
+        service.validate_target_device("/dev/sdc")
+
+    def test_btrfs_multidevice_missing_member_fails_closed(self) -> None:
+        disks = [{"name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb"}]
+        service = self.make_service(
+            self.btrfs_line(),
+            {"sda2": "/dev/sda2 part\n/dev/sda disk\n"},
+            disks,
+            btrfs_members=["sda2", "sdb2"],
+            dev_members=["sda2"],
+        )
+        with self.assertRaises(AppError) as raised:
+            service.list_target_devices()
+        self.assertEqual(raised.exception.code, "E203")
+        with self.assertRaises(AppError) as validate_raised:
+            service.validate_target_device("/dev/sdc")
+        self.assertEqual(validate_raised.exception.code, "E203")
+
+    def test_btrfs_degraded_missing_member_fails_closed(self) -> None:
+        disks = [{"name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb"}]
+        service = self.make_service(
+            self.btrfs_line(),
+            {"sda2": "/dev/sda2 part\n/dev/sda disk\n"},
+            disks,
+            btrfs_members=["sda2"],
+            missing_members=["sdb2"],
+        )
+        with self.assertRaises(AppError) as raised:
+            service.list_target_devices()
+        self.assertEqual(raised.exception.code, "E203")
+        self.assertIn("btrfs member is missing", str(raised.exception))
+
+    def test_btrfs_devinfo_without_missing_fails_closed(self) -> None:
+        disks = [{"name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb"}]
+        service = self.make_service(
+            self.btrfs_line(),
+            {"sda2": "/dev/sda2 part\n/dev/sda disk\n"},
+            disks,
+            btrfs_members=["sda2"],
+            omit_devinfo_missing=True,
+        )
+        with self.assertRaises(AppError) as raised:
+            service.list_target_devices()
+        self.assertEqual(raised.exception.code, "E203")
+        self.assertIn("metadata is incomplete", str(raised.exception))
+
+    def test_btrfs_devices_and_devinfo_count_mismatch_fails_closed(self) -> None:
+        disks = [{"name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb"}]
+        service = self.make_service(
+            self.btrfs_line(),
+            {"sda2": "/dev/sda2 part\n/dev/sda disk\n"},
+            disks,
+            btrfs_members=["sda2"],
+            extra_devinfo=1,
+        )
+        with self.assertRaises(AppError) as raised:
+            service.list_target_devices()
+        self.assertEqual(raised.exception.code, "E203")
+        self.assertIn("disagree", str(raised.exception))
+
+    def test_btrfs_on_mdraid_excludes_all_member_disks(self) -> None:
+        disks = [
+            {"name": "sda", "path": "/dev/sda", "type": "disk", "tran": "sata"},
+            {"name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "sata"},
+            {"name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb"},
+        ]
+        service = self.make_service(
+            self.btrfs_line("/dev/md0[/@]"),
+            {"md0": "/dev/md0 raid1\n/dev/sda1 part\n/dev/sda disk\n"
+                    "/dev/sdb1 part\n/dev/sdb disk\n"},
+            disks,
+            btrfs_members=["md0"],
+        )
+        self.assertEqual([x["path"] for x in service.list_target_devices()], ["/dev/sdc"])
+        for disk in ("/dev/sda", "/dev/sdb"):
+            with self.assertRaises(AppError) as raised:
+                service.validate_target_device(disk)
+            self.assertEqual(raised.exception.code, "E203")
+
+    def test_btrfs_missing_or_empty_device_list_fails_closed(self) -> None:
+        disks = [{"name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb"}]
+        for members in (None, []):
+            with self.subTest(members=members):
+                service = self.make_service(
+                    self.btrfs_line(), {}, disks, btrfs_members=members
+                )
+                with self.assertRaises(AppError) as raised:
+                    service.list_target_devices()
+                self.assertEqual(raised.exception.code, "E203")
+
+    def test_btrfs_on_luks_member_uses_block_ancestry(self) -> None:
+        disks = [
+            {"name": "sda", "path": "/dev/sda", "type": "disk", "tran": "sata"},
+            {"name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "usb"},
+        ]
+        service = self.make_service(
+            self.btrfs_line("/dev/mapper/btrfs-root[/@]"),
+            {"dm-0": "/dev/dm-0 crypt\n/dev/sda4 part\n/dev/sda disk\n"},
+            disks,
+            btrfs_members=["dm-0"],
+        )
+        self.assertEqual([x["path"] for x in service.list_target_devices()], ["/dev/sdb"])
+        with self.assertRaises(AppError) as raised:
+            service.validate_target_device("/dev/sda")
+        self.assertEqual(raised.exception.code, "E203")
+
+    def test_luks_root_on_usb_is_rejected_and_other_usb_is_allowed(self) -> None:
+        disks = [
+            {"name": "sda", "path": "/dev/sda", "type": "disk", "tran": "usb"},
+            {"name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "usb"},
+        ]
+        service = self.make_service(
+            f"/dev/mapper/oyoport-cryptroot ext4 {self.FSID}",
+            {"oyoport-cryptroot": "/dev/mapper/oyoport-cryptroot crypt\n"
+                                   "/dev/sda4 part\n/dev/sda disk\n"},
+            disks,
+        )
+        self.assertEqual([x["path"] for x in service.list_target_devices()], ["/dev/sdb"])
+        with self.assertRaises(AppError) as raised:
+            service.validate_target_device("/dev/sda")
+        self.assertEqual(raised.exception.code, "E203")
+
+    def test_lvm_on_nvme_and_multidisk_roots_exclude_all_ancestors(self) -> None:
+        disks = [
+            {"name": "nvme0n1", "path": "/dev/nvme0n1", "type": "disk", "tran": "nvme"},
+            {"name": "sda", "path": "/dev/sda", "type": "disk", "tran": "usb"},
+            {"name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "usb"},
+        ]
+        service = self.make_service(
+            f"/dev/mapper/vg-root ext4 {self.FSID}",
+            {"vg-root": "/dev/mapper/vg-root lvm\n/dev/nvme0n1p2 part\n"
+                        "/dev/nvme0n1 disk\n/dev/sda2 part\n/dev/sda disk\n"},
+            disks,
+        )
+        self.assertEqual([x["path"] for x in service.list_target_devices()], ["/dev/sdb"])
+
+    def test_unknown_root_fails_closed(self) -> None:
+        disks = [{"name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "usb"}]
+        cases = (
+            ("overlay overlay -", {}),
+            (f"/dev/mapper/unknown ext4 {self.FSID}", {"unknown": "mapper crypt\n"}),
+        )
+        for root_line, ancestry in cases:
+            with self.subTest(root_line=root_line):
+                service = self.make_service(root_line, ancestry, disks)
+                with self.assertRaises(AppError) as raised:
+                    service.list_target_devices()
+                self.assertEqual(raised.exception.code, "E203")
+                with self.assertRaises(AppError) as validate_raised:
+                    service.validate_target_device("/dev/sdb")
+                self.assertEqual(validate_raised.exception.code, "E203")
+
+    def test_unknown_transport_is_not_considered_usb(self) -> None:
+        disks = [
+            {"name": "sdb", "path": "/dev/sdb", "type": "disk",
+             "tran": None, "hotplug": 1, "rm": 1},
+        ]
+        service = self.make_service(
+            f"/dev/sda2 ext4 {self.FSID}",
+            {"sda2": "/dev/sda2 part\n/dev/sda disk\n"},
+            disks,
+        )
+        self.assertEqual(service.list_target_devices(), [])
+
 
 
 if __name__ == "__main__":
