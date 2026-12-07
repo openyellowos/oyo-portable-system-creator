@@ -50,6 +50,8 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 | LUKS2 + Legacy BIOS起動 | PASS | BIOSモード、暗号化rootで起動。USBフルシリアル同定済み |
 | UEFIで保存したファイルのLegacy BIOS起動後の読取 | PASS | 同じUSB（TS128GESD310C、serial `51291284I91669860005`）で一致を確認 |
 
+特記なき検証行は Debian 13.8 x86_64 のテスト環境で実施しました。公式 open.Yellow.os イメージでのエンドツーエンド試験は未完了です。
+
 [非暗号化USB作成・起動記録](https://github.com/openyellowos/oyo-portable-system-creator/issues/11#issuecomment-7278927127) / [UEFIとrootの確認](https://github.com/openyellowos/oyo-portable-system-creator/issues/11#issuecomment-7278975720) / [非暗号化データ永続性確認](https://github.com/openyellowos/oyo-portable-system-creator/issues/11#issuecomment-7279065366) / [Polkit実機検証](https://github.com/openyellowos/oyo-portable-system-creator/issues/29#issuecomment-7278248909) / [1.0.0候補版のLUKS2作成](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7437965828) / [LUKS2 UEFI実起動](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7438031405) / [LUKS2データ永続化](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7438075259) / [Legacy BIOS起動](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7438186921) / [物理USB同定と起動方式間データ共有](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7438223035)。
 
 ## 安全上の注意と既知の制限

@@ -8,6 +8,7 @@ CLI `backup` の E2E は本試験の対象外とする（実験的機能、v1.0.
 
 ## 2. 前提と禁止事項
 
+- 本手順は、PR #37/#38/#39/#40 を統合した承認済みmainから作成したexact-tag成果物を前提とする。PR32の文書のみを含むビルドでは、T6の`--yes`拒否やE203のroot解決不能停止は成立しない。
 - インストール済みの公式 open.Yellow.os（実ブロックデバイス上の root）から起動した実機（x86_64）を使用する。live/overlay/tmpfs 起動では root 物理ディスクを解決できず E203 で停止するため、インストール済み環境を使用する。Debian 13 は開発・互換性検証環境であり、正式受入は open.Yellow.os で行う。
 - 試験用 USB は事前にモデル・容量・シリアルを記録し、全データ消去の承認を得る。
 - 内蔵 OS ディスク、業務データ、バックアップ専用ディスクを対象にしない。
@@ -40,7 +41,7 @@ dpkg-deb --field oyo-portable-system-creator_1.0.0_all.deb \
 ## 4. インストール
 
 ```bash
-sudo apt install ./oyo-portable-system-creator_1.0.0_all.deb
+sudo apt install --reinstall ./oyo-portable-system-creator_1.0.0_all.deb
 dpkg-query -W -f='${Package} ${Version}\n' oyo-portable-system-creator
 # 期待: oyo-portable-system-creator 1.0.0
 ```
@@ -90,18 +91,19 @@ sudo cryptsetup status oyoport-cryptroot 2>&1 || true
 ls -d /tmp/oyo-portable-* 2>/dev/null || true
 ```
 
-- 期待: GPT、ESP/FAT32、/boot/ext4、root/ext4。USB のマウント、作業用マウント、暗号マッパー、作業ディレクトリが残らない。`cryptsetup status` は inactive。
+- 期待: GPT、BIOS Boot Partition、ESP/FAT32、/boot/ext4、root/ext4。USB のマウント、作業用マウント、暗号マッパー、作業ディレクトリが残らない。`cryptsetup status` は inactive。
 - 証跡: GUI 完了画面、作成ログ、上記コマンド出力。
 
 ### T2: 非暗号化 USB の UEFI 起動と永続化
 
+- 起動後の USB デバイス名は環境で変わる。以下の `/dev/sdX` は記録した USB の実際のパスに置き換える。
 - UEFI モードで USB から起動する。
 - 起動後:
 
 ```bash
 [ -d /sys/firmware/efi ] && echo UEFI || echo LEGACY
 findmnt -no SOURCE,FSTYPE,TARGET /
-lsblk -dn -o PATH,MODEL,SERIAL,TRAN /dev/sda
+lsblk -dn -o PATH,MODEL,SERIAL,TRAN /dev/sdX
 ```
 
 - 期待: UEFI、root が USB 上の ext4、USB のモデル/シリアルが記録と一致。
@@ -125,7 +127,7 @@ cat "$HOME/.oyo-v100-nonenc-test"
 ```bash
 [ -d /sys/firmware/efi ] && echo UEFI || echo LEGACY
 findmnt -no SOURCE,FSTYPE,TARGET /
-lsblk -dn -o PATH,MODEL,SERIAL,TRAN /dev/sda
+lsblk -dn -o PATH,MODEL,SERIAL,TRAN /dev/sdX
 cat "$HOME/.oyo-v100-nonenc-test"
 ```
 
@@ -144,7 +146,7 @@ for p in \
   usr/share/initramfs-tools/conf-hooks.d/cryptsetup \
   usr/sbin/cryptsetup \
   usr/sbin/update-initramfs; do
-  test -e "/$p" && echo "OK $p" || echo "MISSING $p"
+  if [ -e "/$p" ]; then stat -c '%a %n' "/$p"; else echo "MISSING $p"; fi
 done
 ```
 
@@ -160,7 +162,7 @@ findmnt -rn -o SOURCE,TARGET | grep -E '/dev/sdX|/dev/mapper' || true
 ```
 
 - 期待: LUKS2、作成後にマッパーが inactive、USB のマウントが残らない。
-- 証跡: GUI ログ、`luksDump` の Version、`cryptsetup status`、`lsblk`。
+- 証跡: source preflight の `stat` 出力、GUI ログ、`luksDump` の Version、`cryptsetup status`、`lsblk`。
 
 ### T4: LUKS2 USB の UEFI 起動・永続化
 
@@ -170,7 +172,7 @@ findmnt -rn -o SOURCE,TARGET | grep -E '/dev/sdX|/dev/mapper' || true
 ```bash
 findmnt -no SOURCE,FSTYPE,TARGET /   # 期待: /dev/mapper/oyoport-cryptroot ext4 /
 sudo cryptsetup status oyoport-cryptroot
-lsblk -dn -o PATH,MODEL,SERIAL,TRAN /dev/sda
+lsblk -dn -o PATH,MODEL,SERIAL,TRAN /dev/sdX
 ```
 
 - 永続化:
@@ -194,7 +196,7 @@ cat "$HOME/.oyo-v100-luks2-test"
 [ -d /sys/firmware/efi ] && echo UEFI || echo LEGACY
 findmnt -no SOURCE,FSTYPE,TARGET /
 sudo cryptsetup status oyoport-cryptroot
-lsblk -dn -o PATH,MODEL,SERIAL,TRAN /dev/sda
+lsblk -dn -o PATH,MODEL,SERIAL,TRAN /dev/sdX
 cat "$HOME/.oyo-v100-luks2-test"
 ```
 

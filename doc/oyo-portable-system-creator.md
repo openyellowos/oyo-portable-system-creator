@@ -1,5 +1,7 @@
 # oyo-portable-system-creator 実装タスク分解書 v1
 
+> 現行実装のパーティション構成は BIOS Boot Partition + ESP + /boot + root の4パーティションです。以下の初期設計にある2パーティション記述は履歴であり、現行仕様は README と実機受入試験手順を優先します。
+
 ## 0. 文書の位置づけ
 
 本書は、統合仕様書を**そのまま実装タスクへ落とし込める形**に再編成したものである。  
@@ -850,7 +852,7 @@ firstboot 後に journald volatile を使う場合でも、実装時点では**�
 
 1. open.Yellow.os 上で GUI から create が完走する
 2. open.Yellow.os 上で CLI から create が完走する
-3. 既存 portable USB を backup できる
+3. 既存 portable USB を backup できる（実験的。v1.0.0の正式サポート範囲外）
 4. 作成した USB が BIOS で起動する
 5. 作成した USB が UEFI で起動する
 6. firstboot が一度だけ実行される
