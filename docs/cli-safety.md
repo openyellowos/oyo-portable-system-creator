@@ -26,8 +26,8 @@ Without `--yes`, both non-dry-run `create` and `backup` exit with status
 terminal confirmation is implemented.
 
 `--force` is retained solely for compatibility with older commands. It
-produces a deprecation warning and is still refused unless `--yes` is also
-present. It does not substitute for `--yes` and does not disable
+produces a deprecation warning and is still refused for non-dry-run
+operations unless `--yes` is also present. It does not substitute for `--yes` and does not disable
 target-device, root-device, mount, swap, crypt mapper, identity, or other
 safety checks. Do not rely on `--force` for any recovery operation.
 
@@ -37,8 +37,8 @@ from the USB containing the running root filesystem.
 
 ## Release verification
 
-- Ensure both `create` and `backup` without `--yes` return status 2.
-- Ensure `--force` alone is also rejected.
+- Ensure both non-dry-run `create` and `backup` without `--yes` return status 2.
+- Ensure `--force` alone is also rejected for non-dry-run operations.
 - Ensure `--dry-run` remains non-destructive without `--yes`.
 - Ensure an explicitly authorized call still passes all workflow safety gates.
 
