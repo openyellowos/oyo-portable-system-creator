@@ -166,7 +166,9 @@ for p in \
 done
 ```
 
-MISSING または実行ビット（x）がないファイルがある場合は作成せず中止し、公式 open.Yellow.os の initramfs 構成を報告する。
+5ファイルのうち MISSING のものがある場合、または実行ビット（x）が必要な次の4ファイルに x がない場合は作成せず中止し、公式 open.Yellow.os の initramfs 構成を報告する。`usr/share/initramfs-tools/conf-hooks.d/cryptsetup` は設定ファイルのため 644 でよく、存在のみを確認する。
+
+- 実行ビット必須: `usr/share/initramfs-tools/hooks/cryptroot`、`usr/share/initramfs-tools/scripts/local-top/cryptroot`、`usr/sbin/cryptsetup`、`usr/sbin/update-initramfs`
 - 作成完了まで待つ。
 - 作成後:
 

@@ -6,6 +6,8 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 
 この文書はv1.0.0の**検証範囲を記録したもの**です。本文中の検証結果は明記した実機構成とコミットに限定します。Gitタグ・GitHub Releaseの作成や公開を意味しません。
 
+2026-12-08、承認済みmain `1b7d9b3cb704a520927a2ecdc30d9bc0b9ac8b12` から標準環境でビルドした最終RCを open.Yellow.os 26.10 Kerria Beta2.4（開発版）で実機受入し、製品責任者が正式受入として採用しました。詳細は[最終RC実機受入記録](acceptance-record-v1.0.0.md)に記録しています。
+
 ## v0.6.2からの主な改善
 
 - GUI/CLI起動経路、USB選択・事前診断・コピー進捗表示を改善。
@@ -21,7 +23,7 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 
 ## v1.0.0の正式サポート対象
 
-本文書の受入結果は、PR #37/#38/#39/#40 を統合した承認済みmainを前提とします。
+本文書の受入結果は、PR #37〜#44 を統合した承認済みmain `1b7d9b3cb704a520927a2ecdc30d9bc0b9ac8b12` を前提とします。
 
 - **正式サポートOSはopen.Yellow.os**。Debian 13は開発・互換性検証環境として扱い、OS名だけを理由に実行を拒否しません。実行可否は必須コマンド、構成、権限、マウント/暗号化状態、容量、安全性の検査で判断します。
 - **非暗号化root（ext4）およびアプリが作成するLUKS2暗号化root**。LUKS2の場合は暗号化領域を開いた後にrootをext4として利用し、ESPと独立した`/boot`は暗号化の対象外です。
@@ -52,9 +54,35 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 | LUKS2 + Legacy BIOS起動 | PASS | BIOSモード、暗号化rootで起動。USBフルシリアル同定済み |
 | UEFIで保存したファイルのLegacy BIOS起動後の読取 | PASS | 同じUSB（TS128GESD310C、serial `51291284I91669860005`）で一致を確認 |
 
-特記なき検証行は Debian 13.8 x86_64 のテスト環境で実施しました。公式 open.Yellow.os イメージでのエンドツーエンド試験は未完了です。
+上表は2026-12-05までの検証記録です（特記なき行は Debian 13.8 x86_64）。最終RCに対する受入結果は次節に記載します。
 
 [非暗号化USB作成・起動記録](https://github.com/openyellowos/oyo-portable-system-creator/issues/11#issuecomment-7278927127) / [UEFIとrootの確認](https://github.com/openyellowos/oyo-portable-system-creator/issues/11#issuecomment-7278975720) / [非暗号化データ永続性確認](https://github.com/openyellowos/oyo-portable-system-creator/issues/11#issuecomment-7279065366) / [Polkit実機検証](https://github.com/openyellowos/oyo-portable-system-creator/issues/29#issuecomment-7278248909) / [1.0.0候補版のLUKS2作成](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7437965828) / [LUKS2 UEFI実起動](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7438031405) / [LUKS2データ永続化](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7438075259) / [Legacy BIOS起動](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7438186921) / [物理USB同定と起動方式間データ共有](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7438223035)。
+
+## 最終RCの実機受入（2026-12-08）
+
+承認済みmain `1b7d9b3cb704a520927a2ecdc30d9bc0b9ac8b12` から標準環境（`build-rc.yml`）でビルドしたRCパッケージを、open.Yellow.os 26.10 Kerria Beta2.4（開発版、Debian 13.8ベース、kernel `6.12.118+deb13-amd64`、amd64）で実機受入しました。製品責任者が正式受入として採用し、公開ISO固有の環境差分は残存リスクとして受容しています。
+
+- RC commit: `1b7d9b3cb704a520927a2ecdc30d9bc0b9ac8b12`
+- `.deb` SHA-256: `f59d45399a5ddff910a85f529a5d220470b651d3a7348636afc096ef8d71f23e`
+- RC archive SHA-256: `a917dc5575c767327a5df423c05a5b699f7476fbf89cee2764fd5d6efec19458`
+- テスト: 241 tests OK（skipなし）
+- 詳細: [最終RC実機受入記録](acceptance-record-v1.0.0.md)
+
+| ID | 試験項目 | 結果 |
+| --- | --- | --- |
+| — | RCアーカイブ・deb・manifest照合 / インストール | PASS |
+| T0 | GUI・Polkit・非破壊診断 | PASS |
+| T1 | 非暗号化USB作成 | PASS |
+| T2 | 非暗号化UEFI起動・再起動・永続化 | PASS |
+| T2b | 非暗号化Legacy BIOS起動・データ保持 | PASS |
+| T3 | LUKS2暗号化USB作成 | PASS |
+| T4 | LUKS2 UEFI起動・再起動・永続化 | PASS |
+| T5 | LUKS2 Legacy BIOS起動・データ保持 | PASS |
+| T6 | CLI create（dry-run・拒否・作成） | PASS |
+| T7 | キャンセル・リソース解放 | PASS |
+| T8 | 内蔵システムディスク拒否 | PASS（拒否試験のみ） |
+
+公開ISO固有の環境差分による製品動作への影響は未検証です。
 
 ## 安全上の注意と既知の制限
 
@@ -62,7 +90,7 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 - 通常のlogind経由のサスペンド/アイドル抑止を実装していますが、蓋閉じ、強制スリープ、管理者による抑止上書き、電源断やファームウェアの動作までは保証しません。USB作成中は蓋を閉じたり電源を切ったりしないでください（[#10](https://github.com/openyellowos/oyo-portable-system-creator/issues/10)）。
 - 通常のエラーと協調的キャンセルでは後始末を試みます。SIGKILL、突然の電源断、管理対象プロセス群を脱出した子孫による残存マウント・不完全な出力は自動復旧を保証しません。異常終了後に再実行する場合は管理者による状態確認が必要です。残存リソースを検出した場合は安全停止します（[#11](https://github.com/openyellowos/oyo-portable-system-creator/issues/11)）。
 - root GUIはX11/XWayland互換経路を利用します。D-Bus、XDG_RUNTIME_DIR、Qtスタイル関連の警告が観測されることがありますが、今回の実機シナリオでは主要機能の障害は確認されませんでした。すべての表示環境やテーマ追従を保証するものではありません（[#28](https://github.com/openyellowos/oyo-portable-system-creator/issues/28)）。
-- **現行候補での実機確認範囲**: 非暗号化USBのUEFI起動、LUKS2暗号化USBのUEFI/Legacy BIOS起動、暗号化root上のデータ永続性を確認済み。一方、非暗号化USBのLegacy BIOS起動は`v0.6.2`での過去実績のみです。CLI backup、X11のみの別環境、inactive/remoteセッションのPolkit動作、正式なopen.Yellow.osリリースイメージ全体でのエンドツーエンド試験は今回未完了です。全機種互換・強制電源断時の復旧を保証するものではありません。
+- **最終RCでの実機確認範囲**: 非暗号化USBのUEFI/Legacy BIOS起動、LUKS2暗号化USBのUEFI/Legacy BIOS起動、再起動・起動方式変更後のデータ保持、CLI createの拒否・作成、キャンセル時のリソース解放を確認済み。一方、btrfs degraded環境、CLI backupのE2E、電源断/SIGKILL時の復旧、CLIで作成したUSBの起動試験、公開済みopen.Yellow.os ISO全体でのエンドツーエンド試験は未実施です。T8は内蔵ディスク拒否試験のみのPASSです。CLI拒否試験の非破壊性はLUKS UUID・パーティション構成の一致で確認し、ディスク全セクタの比較は実施していません。公開ISOとの環境差分が製品動作に与える影響は未検証であり、影響が環境差分に限定できるとは断定しません。全機種互換・強制電源断時の復旧を保証するものではありません。
 - btrfsの全メンバーやmissing属性を安全に特定できない場合（degraded構成、sysfs情報の欠落等）、またはrootの物理ディスクを解決できない場合（overlay/tmpfs、LVM/暗号化の解決失敗等）は、対象USBを列挙せずE203で停止します。
 
 ## リリース時の必須ゲート（記録）
@@ -71,7 +99,7 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 
 タグ作成前に、承認済みmainの固定SHAから標準環境（`build-rc.yml`）でRCパッケージをビルドし、責任者の公式open.Yellow.os実機受入を完了してください。以下はその後のゲート記録です。
 
-1. **LUKS2とLegacy BIOSの現行候補版回帰実機確認は2026-12-05にPASS。** #10・#11・#28の残存リスクは2026-12-06に製品責任者が[Issue #31で正式に受容](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7455665897)。この受容は各Issueの修正完了・クローズ、独立レビュー免除、タグ・Release公開許可ではありません。
+1. **最終RCの実機受入は2026-12-08にPASS。** 承認済みmain `1b7d9b3...` から標準環境でビルドしたRC（`.deb` SHA-256 `f59d4539...f23e`）を Kerria Beta2.4 でT0〜T8実施し、製品責任者が[正式受入として採用](acceptance-record-v1.0.0.md)。公開ISO固有の環境差分は残存リスクとして受容し、公開済みISOでの全実機試験はタグ作成前の必須条件としない。今後Kerria正式版ISO作成時にPSCスモークテストを実施する。LUKS2とLegacy BIOSの現行候補版回帰実機確認は2026-12-05にもPASS。#10・#11・#28の残存リスクは2026-12-06に製品責任者が[Issue #31で正式に受容](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7455665897)。この受容は各Issueの修正完了・クローズ、独立レビュー免除、タグ・Release公開許可ではありません。
 2. `v1.0.0`と`debian/changelog`の版、Debian distribution、公開用ノートを独立レビューし、mainへ承認済みの変更だけを統合する。
 3. GitHubのActive Tag Ruleset `protect-release-tags`（ID: 28660228）が`refs/tags/v*`を対象とし、更新・削除禁止、除外なし、**管理者画面でBypass listが空**であることを確認する。
 4. 新規`v1.0.0`タグは別途明示承認後に、承認済みmainの正確なコミットにのみ作成する。既存の`v0.6.2`タグ/Releaseは変更しない。
