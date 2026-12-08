@@ -90,7 +90,7 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 - 通常のlogind経由のサスペンド/アイドル抑止を実装していますが、蓋閉じ、強制スリープ、管理者による抑止上書き、電源断やファームウェアの動作までは保証しません。USB作成中は蓋を閉じたり電源を切ったりしないでください（[#10](https://github.com/openyellowos/oyo-portable-system-creator/issues/10)）。
 - 通常のエラーと協調的キャンセルでは後始末を試みます。SIGKILL、突然の電源断、管理対象プロセス群を脱出した子孫による残存マウント・不完全な出力は自動復旧を保証しません。異常終了後に再実行する場合は管理者による状態確認が必要です。残存リソースを検出した場合は安全停止します（[#11](https://github.com/openyellowos/oyo-portable-system-creator/issues/11)）。
 - root GUIはX11/XWayland互換経路を利用します。D-Bus、XDG_RUNTIME_DIR、Qtスタイル関連の警告が観測されることがありますが、今回の実機シナリオでは主要機能の障害は確認されませんでした。すべての表示環境やテーマ追従を保証するものではありません（[#28](https://github.com/openyellowos/oyo-portable-system-creator/issues/28)）。
-- **最終RCでの実機確認範囲**: 非暗号化USBのUEFI/Legacy BIOS起動、LUKS2暗号化USBのUEFI/Legacy BIOS起動、再起動・起動方式変更後のデータ保持、CLI createの拒否・作成、キャンセル時のリソース解放を確認済み。一方、btrfs degraded環境、CLI backupのE2E、電源断/SIGKILL時の復旧、CLIで作成したUSBの起動試験、公開済みopen.Yellow.os ISO全体でのエンドツーエンド試験は未実施です。T8は内蔵ディスク拒否試験のみのPASSです。CLI拒否試験の非破壊性はLUKS UUID・パーティション構成の一致で確認し、ディスク全セクタの比較は実施していません。公開ISOとの環境差分が製品動作に与える影響は未検証であり、影響が環境差分に限定できるとは断定しません。全機種互換・強制電源断時の復旧を保証するものではありません。
+- **最終RCでの実機確認範囲**: 非暗号化USBのUEFI/Legacy BIOS起動、LUKS2暗号化USBのUEFI/Legacy BIOS起動、再起動・起動方式変更後のデータ保持、CLI createの拒否・作成、キャンセル時のリソース解放を確認済み。一方、btrfs degraded環境、CLI backupのE2E、電源断/SIGKILL時の復旧、CLIで作成したUSBの起動試験、X11のみの別環境、inactive/remoteセッションのPolkit動作、公開済みopen.Yellow.os ISO全体でのエンドツーエンド試験は未実施です。T8は内蔵ディスク拒否試験のみのPASSです。CLI拒否試験の非破壊性はLUKS UUID・パーティション構成の一致で確認し、ディスク全セクタの比較は実施していません。公開ISOとの環境差分が製品動作に与える影響は未検証であり、影響が環境差分に限定できるとは断定しません。全機種互換・強制電源断時の復旧を保証するものではありません。
 - btrfsの全メンバーやmissing属性を安全に特定できない場合（degraded構成、sysfs情報の欠落等）、またはrootの物理ディスクを解決できない場合（overlay/tmpfs、LVM/暗号化の解決失敗等）は、対象USBを列挙せずE203で停止します。
 
 ## リリース時の必須ゲート（記録）

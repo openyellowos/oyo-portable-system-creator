@@ -1,21 +1,39 @@
 # oyo-portable-system-creator
 
-**v1.0.0の検証範囲と既知の制限:** [リリースノート](docs/release-notes-v1.0.0.md)。#10・#11・#28の残存リスクは[責任者受容済み](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7455665897)です。
+**v1.0.0の検証範囲と既知の制限:** [リリースノート](docs/release-notes-v1.0.0.md)、[最終RC実機受入記録](docs/acceptance-record-v1.0.0.md)。#10・#11・#28の残存リスクは[責任者受容済み](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7455665897)です。
 
 open.Yellow.os 用の portable USB 作成ツールです（v1）。正式サポートは open.Yellow.os、Debian 13 は開発・互換性検証環境です。
 
-## 使い方（CLI）
+## 使い方（インストール済みパッケージ）
+
+GUI:
 
 ```bash
-sudo python3 -m src.main create --target /dev/sdX --yes
-sudo python3 -m src.main backup --source /mnt/src-root --target /dev/sdY --yes
+oyo-portable-system-creator
+```
+
+CLI:
+
+```bash
+sudo oyo-portable-system-cli create --target /dev/sdX --dry-run
+sudo oyo-portable-system-cli create --target /dev/sdX --yes
+```
+
+`backup` は実験的機能であり、v1.0.0の正式サポート範囲外です。使用する場合は対象と影響を理解したうえで実行してください。
+
+```bash
+# 実験的機能（正式サポート範囲外）
+sudo oyo-portable-system-cli backup --source /mnt/src-root --target /dev/sdY --yes
 ```
 
 非dry-runの`create`/`backup`では、`--yes` は対象USBの全データ消去を明示的に承認する必須オプションです。`--force` は旧コマンドとの互換用で非推奨であり、`--yes` の代替にはならず、デバイス・マウント・暗号化などの安全検査も迂回しません。
 
-## GUI
+## 開発者向け（ソースcheckoutから実行）
+
+以下は開発・検証用です。インストール済みパッケージの利用者向けコマンドは上記を使用してください。
 
 ```bash
+sudo python3 -m src.main create --target /dev/sdX --yes
 src/bin/oyo-portable-system-creator
 ```
 
@@ -24,7 +42,7 @@ src/bin/oyo-portable-system-creator
 - Debian 13は開発・互換性検証環境（OS名だけでは実行を拒否しない）
 - USB上のext4 root（非暗号化、または本アプリが作成するLUKS2暗号化root）
 - GPT + BIOS Boot Partition + EFI/FAT32 + /boot/ext4 + root/ext4
-- x86_64でのUEFI起動、Legacy BIOS起動（非暗号化rootのLegacy BIOSはv0.6.2実績のみ）
+- x86_64でのUEFI起動、Legacy BIOS起動（非暗号化root・LUKS2 rootとも最終RCで実機確認済み）
 
 正式サポート対象OSはopen.Yellow.osです。Debian 13は開発・互換性検証環境として扱い、OS名だけを理由に実行を拒否しません。実行可否は必須コマンド、対象構成、権限、マウント/暗号化状態、容量、安全性の検査で判断します。
 

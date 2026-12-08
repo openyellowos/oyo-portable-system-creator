@@ -5,7 +5,7 @@
 1. 承認済み変更をmainへ統合する。
 2. mainの固定SHAから標準環境（GitHub Actions `build-rc.yml`）でRCパッケージをビルドする。
 3. RCパッケージとSHA-256、ソースSHA、CI結果を提示する。
-4. 責任者が公式open.Yellow.os環境で本受入試験を実施する。
+4. 責任者が open.Yellow.os 環境で本受入試験を実施する。原則は公式 open.Yellow.os 環境とし、開発版を使用する場合は製品責任者の明示承認と環境差分のリスク評価を要する。今回は 26.10 Kerria Beta2.4（開発版）で実施し、[最終RC実機受入記録](acceptance-record-v1.0.0.md)に正式受入として採用した。
 5. 実機試験合格後、別途承認を得て`v1.0.0`タグを作成する。
 6. exact-tag CIで正式成果物を生成・照合する。
 7. 正式成果物の最終動作確認を行う。
@@ -15,14 +15,14 @@
 
 ## 1. 目的と範囲
 
-open.Yellow.os Portable System Creator v1.0.0 の正式リリース候補を、公式 open.Yellow.os 環境で受け入れるための手順を定める。対象は GUI/CLI の USB 作成、非暗号化 root、LUKS2 暗号化 root、UEFI/Legacy BIOS 起動、データ永続化、安全停止とリソース解放とする。
+open.Yellow.os Portable System Creator v1.0.0 の正式リリース候補を、open.Yellow.os 環境で受け入れるための手順を定める。受入環境は原則として公式 open.Yellow.os とし、例外は第2節に定める。対象は GUI/CLI の USB 作成、非暗号化 root、LUKS2 暗号化 root、UEFI/Legacy BIOS 起動、データ永続化、安全停止とリソース解放とする。
 
 CLI `backup` の E2E は本試験の対象外とする（実験的機能、v1.0.0 正式サポート範囲外）。実 USB への書き込みは試験実施者が行い、本手順の作成者は実行しない。
 
 ## 2. 前提と禁止事項
 
 - 本手順は、PR #37/#38/#39/#40 と PR #41のArchitecture amd64を含む承認済みmainの固定SHAから、標準環境（GitHub Actions `build-rc.yml`）でビルドしたRCパッケージを前提とする。PR32の文書のみを含むビルドでは、T6の`--yes`拒否やE203のroot解決不能停止は成立しない。
-- インストール済みの公式 open.Yellow.os（実ブロックデバイス上の root）から起動した実機（x86_64）を使用する。live/overlay/tmpfs 起動では root 物理ディスクを解決できず E203 で停止するため、インストール済み環境を使用する。Debian 13 は開発・互換性検証環境であり、正式受入は open.Yellow.os で行う。
+- 原則としてインストール済みの公式 open.Yellow.os（実ブロックデバイス上の root）から起動した実機（x86_64）を使用する。live/overlay/tmpfs 起動では root 物理ディスクを解決できず E203 で停止するため、インストール済み環境を使用する。製品責任者の明示承認と環境差分のリスク評価がある場合に限り、open.Yellow.os 開発版による受入も認める。今回は open.Yellow.os 26.10 Kerria Beta2.4（開発版、Debian 13.8ベース）で実施し、[最終RC実機受入記録](acceptance-record-v1.0.0.md)に採用した。この例外は受入環境の選択に限り、試験項目・合格条件を緩和しない。Debian 13 は開発・互換性検証環境であり、正式受入は原則 open.Yellow.os で行う。
 - 試験用 USB は事前にモデル・容量・シリアルを記録し、全データ消去の承認を得る。
 - 内蔵 OS ディスク、業務データ、バックアップ専用ディスクを対象にしない。
 - 試験中は USB を抜かない、蓋を閉じない、電源を切らない。
