@@ -97,7 +97,7 @@ open.Yellow.os Portable System Creator の最初の正式安定版です。目�
 
 [リリース追跡Issue #31](https://github.com/openyellowos/oyo-portable-system-creator/issues/31)に従い、次を満たすまでタグ作成・公開を行わないでください。
 
-タグ作成前に、承認済みmainの固定SHAから標準環境（`build-rc.yml`）でRCパッケージをビルドし、責任者の公式open.Yellow.os実機受入を完了してください。以下はその後のゲート記録です。
+タグ作成前に、承認済みmainの固定SHAから標準環境（`build-rc.yml`）でRCパッケージをビルドし、責任者によるopen.Yellow.os実機受入を完了してください。本記録の受入は open.Yellow.os 26.10 Kerria Beta2.4（開発版）で実施したものであり、公開済みISOでの全実機試験はタグ作成前の必須条件としません（製品責任者承認済み）。以下はその後のゲート記録です。
 
 1. **最終RCの実機受入は2026-12-08にPASS。** 承認済みmain `1b7d9b3...` から標準環境でビルドしたRC（`.deb` SHA-256 `f59d4539...f23e`）を Kerria Beta2.4 でT0〜T8実施し、製品責任者が[正式受入として採用](acceptance-record-v1.0.0.md)。公開ISO固有の環境差分は残存リスクとして受容し、公開済みISOでの全実機試験はタグ作成前の必須条件としない。今後Kerria正式版ISO作成時にPSCスモークテストを実施する。LUKS2とLegacy BIOSの現行候補版回帰実機確認は2026-12-05にもPASS。#10・#11・#28の残存リスクは2026-12-06に製品責任者が[Issue #31で正式に受容](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7455665897)。この受容は各Issueの修正完了・クローズ、独立レビュー免除、タグ・Release公開許可ではありません。
 2. `v1.0.0`と`debian/changelog`の版、Debian distribution、公開用ノートを独立レビューし、mainへ承認済みの変更だけを統合する。

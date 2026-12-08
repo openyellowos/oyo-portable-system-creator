@@ -2,7 +2,7 @@
 
 - 文書状態: 正式記録（製品責任者承認済み、2026-12-08）
 - 対象: open.Yellow.os Portable System Creator v1.0.0 最終リリース候補
-- 実施: TOSHIO（製品責任者） / 記録作成: Nagi（OpenClaw） / 評価: ChatGPT（PASS）
+- 実施: TOSHIO（製品責任者） / 記録作成: Nagi（OpenClaw） / 評価: ChatGPT（PASS、製品責任者の報告に基づく）
 - 本記録はタグ作成・GitHub Release公開を意味しない。
 
 ## 1. 対象
@@ -132,3 +132,4 @@ dry-runおよび拒否試験の前後で、LUKS領域のUUIDとパーティシ�
 - RC artifact: `rc-v1.0.0-1b7d9b3cb704a520927a2ecdc30d9bc0b9ac8b12`（manifest同梱）
 - 受入試験手順: [`docs/acceptance-test-v1.0.0.md`](acceptance-test-v1.0.0.md)
 - リリースノート: [`docs/release-notes-v1.0.0.md`](release-notes-v1.0.0.md)
+- 試験時のGUI画面・コマンド出力は実施者が保持しており、本リポジトリには添付していない。本記録のT0〜T8は実施者の報告に基づく。
