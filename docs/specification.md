@@ -73,7 +73,7 @@ GPT上に次の4パーティションを作成する。
 
 ## 6. キャンセル・異常終了・クリーンアップ
 
-- 正常終了、通常のエラー、協調的キャンセルでは、取得・マウントしたリソースを追跡し、マウント、swap、暗号マッパー、作業ディレクトリ、inhibitorの解放を実行する
+- 正常終了、通常のエラー、協調的キャンセルでは、取得・マウントしたリソースを追跡し、マウント、暗号マッパー、作業ディレクトリ、inhibitorの解放を実行する。対象USB上のswapは作成時に有効化しない（残存swapはprecheckで検出しE125で停止する）
 - 後始末の実行は解放成功の保証ではない。解放失敗は成功として扱わずエラーとして報告する。再実行時は残存リソースを検出し、E125で安全停止する
 - キャンセルはE123で通知する
 - SIGKILL、突然の電源断、管理対象プロセス群を脱出した子孫による残存は自動復旧を保証しない。再実行前に管理者が状態を確認する
@@ -100,7 +100,7 @@ firstbootは作成時に配置され、初回起動時に一度だけ実行さ�
 | firstbootの実機動作確認（単回実行・SSH host key再生成を含む） | 未確認 |
 | 一度だけ実行されることの実機確認 | 未確認 |
 
-実装内容は `systemd-machine-id-setup` の実行（コピー元に有効なmachine-idがある場合は置換されない）、SSH host keyの削除、`dpkg-reconfigure openssh-server` の実行（失敗は `|| true` で許容）、完了フラグ作成、service無効化である。`dpkg-reconfigure` の失敗が許容されるため、**SSH host keyの再生成成功は保証しない**。完了フラグはこれらの成否にかかわらず作成される。USB向け最適化（journald volatile、tmpfs、cacheリダイレクト等）は作成時に `OptimizeService`（Workflow 85%）が適用し、firstbootでは行わない。
+実装内容は `systemd-machine-id-setup` の実行（コピー元に有効なmachine-idがある場合は置換されない）、SSH host keyの削除、`dpkg-reconfigure openssh-server` の実行（失敗は `|| true` で許容）、完了フラグ作成、service無効化である。`dpkg-reconfigure` の失敗が許容されるため、**SSH host keyの再生成成功は保証しない**。`dpkg-reconfigure` が失敗しても完了フラグは作成されるが、それより前のコマンドが失敗した場合は `set -e` により終了し、フラグは作成されない。USB向け最適化（journald volatile、tmpfs、cacheリダイレクト等）は作成時に `OptimizeService`（Workflow 85%）が適用し、firstbootでは行わない。
 
 **v1.0.0ではfirstboot固有の最適化動作を個別に保証しない。** USBの起動成功をfirstboot機能の試験PASSとは扱わない。追加実装・追加試験はv1.0.0では要求しない。
 
