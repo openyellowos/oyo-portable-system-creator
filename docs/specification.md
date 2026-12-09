@@ -2,8 +2,10 @@
 
 - 適用バージョン: v1.0.0
 - 基準コミット: `c7e489e2d654a3eae9f1b0e2a844ce59c9fa3d18`
-- 承認日: 2026-12-09（製品責任者の作成指示。個別の判断根拠は #35・#31 のコメントを参照）
-- 文書の位置づけ: **現行製品仕様の正本**。README、リリースノート、受入記録、旧設計書と矛盾する場合は本書を優先する。
+- 作成指示日: 2026-12-09
+- 仕様承認: **未承認**（最終レビュー待ち）
+- 文書の位置づけ: **現行の機能要求・サポート範囲の正本**。README、リリースノート、受入記録、旧設計書と矛盾する場合は本書を優先する。
+- 本書は過去の試験結果を上書きしない。実施済み試験の事実は [受入記録](acceptance-record-v1.0.0.md) と [リリースノート](release-notes-v1.0.0.md) を正とする。
 
 ## 1. 目的と責務
 
@@ -17,12 +19,15 @@ open.Yellow.os の現在のシステムをUSBへコピーし、そのUSBから�
 | --- | --- |
 | 正式サポートOS | open.Yellow.os |
 | 互換性検証環境 | Debian 13（OS名だけでは実行を拒否しない） |
-| root | 非暗号化ext4（LVM/mdraid上のrootは対象外）、または本アプリが作成するLUKS2暗号化root（rootはext4） |
+| コピー元root | open.Yellow.os のインストール済みroot（実機受入はbtrfs。Debian 13は検証環境） |
+| 作成先root | 非暗号化ext4、または本アプリが作成するLUKS2暗号化領域上のext4 |
 | 起動方式 | UEFI、Legacy BIOS（x86_64） |
 | 操作 | GUIからの診断・作成、CLI `create`、通常のキャンセル・安全停止 |
 | パッケージ | Debianパッケージ（amd64） |
 
-LUKS2ではroot領域のみを暗号化し、ESPと独立した`/boot`は非暗号化とする。
+LUKS2では作成先root領域のみを暗号化し、ESPと独立した`/boot`は非暗号化とする。
+
+LVM/mdraid、LUKS/DM等のroot物理ディスク解決は、書込み対象からホストの物理ディスクを除外するための安全判定であり、コピー元としての正式サポートではない。コピー元の正式サポートはopen.Yellow.osのインストール済みrootとする。
 
 ## 3. GUI・CLI機能仕様
 
@@ -63,11 +68,13 @@ GPT上に次の4パーティションを作成する。
 - GUI/CLI共通の実行排他（E124）
 - LUKS2作成前に、コピー元rootのcryptsetup/initramfs統合を検査し、不足時はE122で停止する
 - 作成中はsystemd-logindのsleep/idle inhibitorを取得し、後始末後に解放する
+- 対象USBの全データを消去する。作成前にバックアップが必要で、作成途中のUSBを元へ戻すロールバック機能はない
 - 内蔵OSディスク、業務データ、バックアップ専用ディスクを対象にしない
 
 ## 6. キャンセル・異常終了・クリーンアップ
 
-- 通常のエラーと協調的キャンセルでは、取得・マウントしたリソースを追跡し、マウント、swap、暗号マッパー、作業ディレクトリ、inhibitorを解放する
+- 正常終了、通常のエラー、協調的キャンセルでは、取得・マウントしたリソースを追跡し、マウント、swap、暗号マッパー、作業ディレクトリ、inhibitorの解放を実行する
+- 後始末の実行は解放成功の保証ではない。解放失敗は成功として扱わずエラーとして報告する。再実行時は残存リソースを検出し、E125で安全停止する
 - キャンセルはE123で通知する
 - SIGKILL、突然の電源断、管理対象プロセス群を脱出した子孫による残存は自動復旧を保証しない。再実行前に管理者が状態を確認する
 - 残存リソースを検出した場合はE125で安全停止する
@@ -90,10 +97,10 @@ firstbootは作成時に配置され、初回起動時に一度だけ実行さ�
 | --- | --- |
 | 配置処理（script/unit/enable、`/var/lib/oyo-portable/firstboot.done`による単回実行設計） | 実装済み（Workflow 92%） |
 | 個別テスト | なし（WorkflowテストではDummyに置換） |
-| firstbootの実機動作確認 | 未確認 |
+| firstbootの実機動作確認（単回実行・SSH host key再生成を含む） | 未確認 |
 | 一度だけ実行されることの実機確認 | 未確認 |
 
-実装内容は `systemd-machine-id-setup` の実行（コピー元に有効なmachine-idがある場合は置換されない）、SSH host keyの再生成、openssh-serverの再設定、完了フラグ作成、service無効化である。USB向け最適化（journald volatile、tmpfs、cacheリダイレクト等）は作成時に `OptimizeService`（Workflow 85%）が適用し、firstbootでは行わない。
+実装内容は `systemd-machine-id-setup` の実行（コピー元に有効なmachine-idがある場合は置換されない）、SSH host keyの削除、`dpkg-reconfigure openssh-server` の実行（失敗は `|| true` で許容）、完了フラグ作成、service無効化である。`dpkg-reconfigure` の失敗が許容されるため、**SSH host keyの再生成成功は保証しない**。完了フラグはこれらの成否にかかわらず作成される。USB向け最適化（journald volatile、tmpfs、cacheリダイレクト等）は作成時に `OptimizeService`（Workflow 85%）が適用し、firstbootでは行わない。
 
 **v1.0.0ではfirstboot固有の最適化動作を個別に保証しない。** USBの起動成功をfirstboot機能の試験PASSとは扱わない。追加実装・追加試験はv1.0.0では要求しない。
 
@@ -110,6 +117,7 @@ firstbootは作成時に配置され、初回起動時に一度だけ実行さ�
 - CLI拒否試験の非破壊性はLUKS UUID・パーティション構成の一致で確認。全セクタ比較は未実施
 - Python破損時・Pythonランタイム更新時のmaintainer script実動作は未検証（v1.0.0の正式debで受容）
 - コピー元のmachine-idが有効な場合、firstboot後も同一IDが残る可能性がある（`systemd-machine-id-setup`は既存の有効IDを置換しない）
+- SSH host keyの再生成は、`dpkg-reconfigure openssh-server` の失敗が許容されるため保証されない
 
 ## 10. 旧v1完了条件からの変更決定
 
@@ -119,12 +127,12 @@ firstbootは作成時に配置され、初回起動時に一度だけ実行さ�
 | --- | --- | --- | --- |
 | CLI create | 完了条件。CLIで同等処理が完走 | 正式サポート。T6 PASS | 継続 |
 | CLI backup | v1機能（実験的扱いへ更新済み） | 実験的・正式サポート範囲外。E2E未実施 | 範囲外へ変更 |
-| firstboot | USB向け最適化をfirstbootで適用 | 最適化は作成時（OptimizeService）。firstbootはmachine-id setupとSSH host key再生成。個別テスト・実機確認なし | 実装と保証範囲を変更。v1.0.0では保証しない |
+| firstboot | USB向け最適化をfirstbootで適用 | 最適化は作成時（OptimizeService）。firstbootはmachine-id setupとSSH host key削除・再設定（成功保証なし）。個別テスト・実機確認なし | 実装と保証範囲を変更。v1.0.0では保証しない |
 | E120 | 使用しない（OS名で拒否しない） | エラー体系にE120なし | 継続 |
 | 公式oYo ISO E2E | 明記なし | 公開ISO未検証。タグ前必須とせず、リスク受容。正式ISO作成時にスモークテスト | 未検証事項として受容 |
 | パーティション構成 | 初期設計は2パーティション | 4パーティション（BIOS Boot + ESP + /boot + root） | 現行構成を採用 |
 | 受入環境 | open.Yellow.os | Kerria Beta2.4（開発版）で受入。公開ISOは未検証 | 開発版受入を正式採用（リスク受容） |
-| LUKS preflight（#35） | 生成済みinitramfs内容の検査を含む | ソース側5ファイルの静的検査を実装。内容検査は未実施 | v1.0.0の必須条件から除外（2026-12-09 製品責任者承認） |
+| LUKS preflight（#35） | 生成済みinitramfs内容の検査を含む | ソース側5ファイルの静的検査を実装。内容検査は未実施 | v1.0.0の必須条件から除外（[2026-12-09 製品責任者承認](https://github.com/openyellowos/oyo-portable-system-creator/issues/35#issuecomment-7551240924)） |
 
 ### #35 受入条件3の例外承認
 
@@ -135,9 +143,11 @@ firstbootは作成時に配置され、初回起動時に一度だけ実行さ�
 - v1.0.0では生成済みinitramfs内容検査を必須受入条件から除外（製品責任者承認 2026-12-09）
 - 未実施として記録し、PASSとは扱わない
 
+※ Issue #35 の経過コメントには「読み取り失敗例の非破壊テストはPASS」と記載があるが、現行テストに専用テストは確認できない。本書では未実施として扱い、訂正コメント案を別途提示する。
+
 ## 11. 受容済み残存リスク
 
-以下は2026-12-06に製品責任者が受容した。受容は問題の解消・修正完了を意味しない。
+以下は2026-12-06に製品責任者が[受容](https://github.com/openyellowos/oyo-portable-system-creator/issues/31#issuecomment-7455665897)した。受容は問題の解消・修正完了を意味しない。
 
 - #10 サスペンド: logind経由の通常サスペンド/アイドルは抑止。蓋閉じ、強制スリープ、管理者による上書き、電源断、ファームウェア動作は保証外（P2）
 - #11 異常終了: 通常エラーと協調的キャンセルでは後始末。SIGKILL・電源断・管理外子孫による残存は自動復旧を保証しない（P2）
