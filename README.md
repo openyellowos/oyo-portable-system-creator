@@ -4,6 +4,8 @@
 
 open.Yellow.os 用の portable USB 作成ツールです（v1）。正式サポートは open.Yellow.os、Debian 13 は開発・互換性検証環境です。
 
+現行仕様の正本: [docs/specification.md](docs/specification.md)。
+
 ## 使い方（インストール済みパッケージ）
 
 GUI:
