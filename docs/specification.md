@@ -2,7 +2,7 @@
 
 - 適用バージョン: v1.0.0
 - 基準コミット: `c7e489e2d654a3eae9f1b0e2a844ce59c9fa3d18`
-- 承認日: 2026-12-09（製品責任者）
+- 承認日: 2026-12-09（製品責任者の作成指示。個別の判断根拠は #35・#31 のコメントを参照）
 - 文書の位置づけ: **現行製品仕様の正本**。README、リリースノート、受入記録、旧設計書と矛盾する場合は本書を優先する。
 
 ## 1. 目的と責務
@@ -17,7 +17,7 @@ open.Yellow.os の現在のシステムをUSBへコピーし、そのUSBから�
 | --- | --- |
 | 正式サポートOS | open.Yellow.os |
 | 互換性検証環境 | Debian 13（OS名だけでは実行を拒否しない） |
-| root | 非暗号化ext4、または本アプリが作成するLUKS2暗号化root（rootはext4） |
+| root | 非暗号化ext4（LVM/mdraid上のrootは対象外）、または本アプリが作成するLUKS2暗号化root（rootはext4） |
 | 起動方式 | UEFI、Legacy BIOS（x86_64） |
 | 操作 | GUIからの診断・作成、CLI `create`、通常のキャンセル・安全停止 |
 | パッケージ | Debianパッケージ（amd64） |
@@ -77,7 +77,7 @@ GPT上に次の4パーティションを作成する。
 - CLI `backup`（実験的機能。安全性の基準は緩和しない。E2E未実施）
 - 一般Debian/Ubuntuの正式サポート
 - 復元・修復
-- LVM/mdraid、本アプリが作成するLUKS2以外のdm-crypt構成の移行・復旧
+- LVM/mdraidのコピー元対応、本アプリが作成するLUKS2以外のdm-crypt構成の移行・復旧
 - ext4以外のroot filesystem
 - 差分バックアップ、ネットワーク経由バックアップ
 - firstboot固有の最適化動作の保証（第8節）
@@ -90,10 +90,10 @@ firstbootは作成時に配置され、初回起動時に一度だけ実行さ�
 | --- | --- |
 | 配置処理（script/unit/enable、`/var/lib/oyo-portable/firstboot.done`による単回実行設計） | 実装済み（Workflow 92%） |
 | 個別テスト | なし（WorkflowテストではDummyに置換） |
-| 実機での最適化設定適用の確認 | 未確認 |
+| firstbootの実機動作確認 | 未確認 |
 | 一度だけ実行されることの実機確認 | 未確認 |
 
-実装内容は machine-id の再生成、SSH host key の再生成、openssh-server の再設定、完了フラグ作成、service無効化である。USB向け最適化（journald volatile、tmpfs、cacheリダイレクト等）は作成時に `OptimizeService`（Workflow 85%）が適用し、firstbootでは行わない。
+実装内容は `systemd-machine-id-setup` の実行（コピー元に有効なmachine-idがある場合は置換されない）、SSH host keyの再生成、openssh-serverの再設定、完了フラグ作成、service無効化である。USB向け最適化（journald volatile、tmpfs、cacheリダイレクト等）は作成時に `OptimizeService`（Workflow 85%）が適用し、firstbootでは行わない。
 
 **v1.0.0ではfirstboot固有の最適化動作を個別に保証しない。** USBの起動成功をfirstboot機能の試験PASSとは扱わない。追加実装・追加試験はv1.0.0では要求しない。
 
@@ -109,6 +109,7 @@ firstbootは作成時に配置され、初回起動時に一度だけ実行さ�
 - T8は内蔵ディスク拒否試験のみ
 - CLI拒否試験の非破壊性はLUKS UUID・パーティション構成の一致で確認。全セクタ比較は未実施
 - Python破損時・Pythonランタイム更新時のmaintainer script実動作は未検証（v1.0.0の正式debで受容）
+- コピー元のmachine-idが有効な場合、firstboot後も同一IDが残る可能性がある（`systemd-machine-id-setup`は既存の有効IDを置換しない）
 
 ## 10. 旧v1完了条件からの変更決定
 
@@ -118,7 +119,7 @@ firstbootは作成時に配置され、初回起動時に一度だけ実行さ�
 | --- | --- | --- | --- |
 | CLI create | 完了条件。CLIで同等処理が完走 | 正式サポート。T6 PASS | 継続 |
 | CLI backup | v1機能（実験的扱いへ更新済み） | 実験的・正式サポート範囲外。E2E未実施 | 範囲外へ変更 |
-| firstboot | USB向け最適化をfirstbootで適用 | 最適化は作成時（OptimizeService）。firstbootはidentity再生成。個別テスト・実機確認なし | 実装と保証範囲を変更。v1.0.0では保証しない |
+| firstboot | USB向け最適化をfirstbootで適用 | 最適化は作成時（OptimizeService）。firstbootはmachine-id setupとSSH host key再生成。個別テスト・実機確認なし | 実装と保証範囲を変更。v1.0.0では保証しない |
 | E120 | 使用しない（OS名で拒否しない） | エラー体系にE120なし | 継続 |
 | 公式oYo ISO E2E | 明記なし | 公開ISO未検証。タグ前必須とせず、リスク受容。正式ISO作成時にスモークテスト | 未検証事項として受容 |
 | パーティション構成 | 初期設計は2パーティション | 4パーティション（BIOS Boot + ESP + /boot + root） | 現行構成を採用 |
@@ -129,7 +130,7 @@ firstbootは作成時に配置され、初回起動時に一度だけ実行さ�
 
 - 生成済みinitramfsの内容検査は未実施
 - ソース側の必要ファイルの存在・実行ビット検査は実装済み
-- 正常例・不足例・読み取り失敗例の非破壊テストはPASS
+- 正常例・不足例・noexec例の非破壊テストはPASS。読み取り不能時のE122停止は実装済みだが、専用テストはない
 - LUKS2作成、UEFI/Legacy起動、パスフレーズ復号、データ永続化の実機試験はPASS
 - v1.0.0では生成済みinitramfs内容検査を必須受入条件から除外（製品責任者承認 2026-12-09）
 - 未実施として記録し、PASSとは扱わない
