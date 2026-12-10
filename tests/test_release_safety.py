@@ -4,8 +4,8 @@ from unittest.mock import patch
 
 from scripts.verify_release_safety import (
     SafetyError,
-    resolve_remote_tag_commit,
-    verify_remote_tag_commit,
+    resolve_remote_tag,
+    verify_remote_tag,
 )
 
 
@@ -23,7 +23,7 @@ class FakeGitHub:
     def __init__(self, *, ref_object=None, tags=None):
         self.ref = {
             "ref": f"refs/tags/{TAG}",
-            "object": ref_object or {"sha": COMMIT_A, "type": "commit"},
+            "object": ref_object or {"sha": TAG_OBJECT_A, "type": "tag"},
         }
         self.tags = (
             {
@@ -51,29 +51,29 @@ class FakeGitHub:
 
 
 class ReleaseSafetyTests(unittest.TestCase):
-    def test_unchanged_lightweight_tag_resolves_to_expected_commit(self):
+    def test_unchanged_annotated_tag_resolves_to_expected_object_and_commit(self):
         github = FakeGitHub()
-        verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
-        self.assertEqual(github.calls, [REF_ENDPOINT])
+        verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
+        self.assertEqual(github.calls, [REF_ENDPOINT, f"repos/{REPOSITORY}/git/tags/{TAG_OBJECT_A}"])
 
     def test_unchanged_nested_annotated_tag_is_peeled_to_commit(self):
         github = FakeGitHub(ref_object={"sha": TAG_OBJECT_C, "type": "tag"})
-        self.assertEqual(resolve_remote_tag_commit(REPOSITORY, TAG, github.get), COMMIT_A)
-        verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
+        self.assertEqual(resolve_remote_tag(REPOSITORY, TAG, github.get), (TAG_OBJECT_C, COMMIT_A))
+        verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_C, github.get)
         self.assertIn(f"repos/{REPOSITORY}/git/tags/{TAG_OBJECT_C}", github.calls)
         self.assertIn(f"repos/{REPOSITORY}/git/tags/{TAG_OBJECT_A}", github.calls)
 
     def test_remote_move_before_candidate_staging_is_rejected(self):
-        github = FakeGitHub(ref_object={"sha": COMMIT_B, "type": "commit"})
-        with self.assertRaisesRegex(SafetyError, "tag target changed"):
-            verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
+        github = FakeGitHub(ref_object={"sha": TAG_OBJECT_B, "type": "tag"})
+        with self.assertRaisesRegex(SafetyError, "tag object changed"):
+            verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
 
     def test_remote_move_between_build_checks_is_rejected_at_the_later_check(self):
         github = FakeGitHub()
-        verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
-        github.ref["object"] = {"sha": COMMIT_B, "type": "commit"}
-        with self.assertRaisesRegex(SafetyError, "tag target changed"):
-            verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
+        verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
+        github.ref["object"] = {"sha": TAG_OBJECT_B, "type": "tag"}
+        with self.assertRaisesRegex(SafetyError, "tag object changed"):
+            verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
 
     def test_tag_moved_after_last_check_cannot_enable_automatic_publication(self):
         # This test's gate is structural: after staging an Actions artifact,
@@ -87,9 +87,9 @@ class ReleaseSafetyTests(unittest.TestCase):
             / "build-release.yml"
         ).read_text(encoding="utf-8")
         github = FakeGitHub()
-        verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
-        github.ref["object"] = {"sha": COMMIT_B, "type": "commit"}
-        self.assertNotEqual(resolve_remote_tag_commit(REPOSITORY, TAG, github.get), COMMIT_A)
+        verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
+        github.ref["object"] = {"sha": TAG_OBJECT_B, "type": "tag"}
+        self.assertNotEqual(resolve_remote_tag(REPOSITORY, TAG, github.get), (TAG_OBJECT_A, COMMIT_A))
         self.assertNotIn('"draft": false', workflow)
         self.assertNotIn("draft=false", workflow)
         self.assertNotIn("/releases\"", workflow)
@@ -99,15 +99,28 @@ class ReleaseSafetyTests(unittest.TestCase):
         github = FakeGitHub()
         github.deleted_tag = True
         with self.assertRaisesRegex(SafetyError, "missing or unexpected tag ref"):
-            verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
+            verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
 
     def test_annotated_tag_ref_moved_to_another_tag_object_is_rejected(self):
         github = FakeGitHub(
             ref_object={"sha": TAG_OBJECT_B, "type": "tag"},
             tags={TAG_OBJECT_B: {"object": {"sha": COMMIT_B, "type": "commit"}}},
         )
-        with self.assertRaisesRegex(SafetyError, "tag target changed"):
-            verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
+        with self.assertRaisesRegex(SafetyError, "tag object changed"):
+            verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
+
+    def test_same_commit_different_annotated_tag_message_is_rejected(self):
+        github = FakeGitHub(
+            ref_object={"sha": TAG_OBJECT_B, "type": "tag"},
+            tags={TAG_OBJECT_B: {"object": {"sha": COMMIT_A, "type": "commit"}}},
+        )
+        with self.assertRaisesRegex(SafetyError, "tag object changed"):
+            verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
+
+    def test_lightweight_tag_ref_is_rejected(self):
+        github = FakeGitHub(ref_object={"sha": COMMIT_A, "type": "commit"})
+        with self.assertRaisesRegex(SafetyError, "not an annotated tag"):
+            verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
 
     def test_annotated_tag_that_peels_to_noncommit_is_rejected(self):
         github = FakeGitHub(
@@ -115,13 +128,13 @@ class ReleaseSafetyTests(unittest.TestCase):
             tags={TAG_OBJECT_A: {"object": {"sha": TAG_OBJECT_B, "type": "tree"}}},
         )
         with self.assertRaisesRegex(SafetyError, "unsupported object type"):
-            verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
+            verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
 
     def test_remote_tag_api_failure_is_rejected(self):
         github = FakeGitHub()
         github.fail_endpoint = REF_ENDPOINT
         with self.assertRaisesRegex(SafetyError, "API read failure"):
-            verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
+            verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
 
     def test_annotated_object_api_failure_or_missing_object_is_rejected(self):
         for fail in (True, False):
@@ -130,7 +143,7 @@ class ReleaseSafetyTests(unittest.TestCase):
                 if fail:
                     github.fail_endpoint = f"repos/{REPOSITORY}/git/tags/{TAG_OBJECT_A}"
                 with self.assertRaises(SafetyError):
-                    verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
+                    verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
 
     def test_unexpected_ref_sha_object_type_and_cycle_fail_closed(self):
         cases = [
@@ -143,14 +156,14 @@ class ReleaseSafetyTests(unittest.TestCase):
                 github = FakeGitHub()
                 github.ref = ref
                 with self.assertRaises(SafetyError):
-                    verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
+                    verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
 
         cyclic = FakeGitHub(
             ref_object={"sha": TAG_OBJECT_A, "type": "tag"},
             tags={TAG_OBJECT_A: {"object": {"sha": TAG_OBJECT_A, "type": "tag"}}},
         )
         with self.assertRaisesRegex(SafetyError, "cycle detected"):
-            verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, cyclic.get)
+            verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, cyclic.get)
 
     def test_invalid_ref_payload_is_rejected(self):
         for payload in (None, [], {"ref": f"refs/tags/{TAG}"}):
@@ -158,7 +171,7 @@ class ReleaseSafetyTests(unittest.TestCase):
                 github = FakeGitHub()
                 github.ref = payload
                 with self.assertRaises(SafetyError):
-                    verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
+                    verify_remote_tag(REPOSITORY, TAG, COMMIT_A, TAG_OBJECT_A, github.get)
 
     def test_annotated_tag_nesting_over_limit_is_rejected(self):
         depth = 17
@@ -168,18 +181,19 @@ class ReleaseSafetyTests(unittest.TestCase):
             next_sha = f"{index + 2:040x}" if index + 1 < depth else COMMIT_A
             next_type = "tag" if index + 1 < depth else "commit"
             tags[object_sha] = {"object": {"sha": next_sha, "type": next_type}}
-        github = FakeGitHub(ref_object={"sha": f"{1:040x}", "type": "tag"}, tags=tags)
+        first_object = f"{1:040x}"
+        github = FakeGitHub(ref_object={"sha": first_object, "type": "tag"}, tags=tags)
         with self.assertRaisesRegex(SafetyError, "nesting exceeds"):
-            verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A, github.get)
+            verify_remote_tag(REPOSITORY, TAG, COMMIT_A, first_object, github.get)
 
     def test_invalid_tag_or_expected_commit_is_rejected(self):
         github = FakeGitHub()
         with self.assertRaisesRegex(SafetyError, "invalid release tag"):
-            verify_remote_tag_commit(REPOSITORY, "release-candidate", COMMIT_A, github.get)
+            verify_remote_tag(REPOSITORY, "release-candidate", COMMIT_A, TAG_OBJECT_A, github.get)
         with self.assertRaisesRegex(SafetyError, "expected commit"):
-            verify_remote_tag_commit(REPOSITORY, TAG, "not-a-full-sha", github.get)
+            verify_remote_tag(REPOSITORY, TAG, "not-a-full-sha", TAG_OBJECT_A, github.get)
         with self.assertRaisesRegex(SafetyError, "expected commit"):
-            verify_remote_tag_commit(REPOSITORY, TAG, COMMIT_A.upper(), github.get)
+            verify_remote_tag(REPOSITORY, TAG, COMMIT_A.upper(), TAG_OBJECT_A, github.get)
 
     def test_cli_wraps_transport_and_json_failures_without_leaking_details(self):
         with patch("scripts.verify_release_safety.subprocess.run") as run:

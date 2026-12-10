@@ -1,4 +1,4 @@
-name: Build and validate Debian release candidate
+name: Build and compare formal tag candidate
 
 on:
   push:
@@ -12,126 +12,232 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build_validate:
-    name: Test and build the exact tagged commit
-    runs-on: ubuntu-latest
+  build:
+    name: Shared build of exact annotated tag commit
+    uses: ./.github/workflows/release-build.yml
+    with:
+      ref: ${{ github.sha }}
+      mode: tag
+      tag: ${{ github.ref_name }}
+      slot: tag
+    permissions:
+      contents: read
+
+  compare:
+    name: Verify RC identity and compare candidate (no publication)
+    needs: build
+    if: always()
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
     steps:
-      - name: Check out the pushed tag
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Check out exact tagged commit
+        id: checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Resolve and pin tag target
-        id: pin
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_REF_TYPE" == "tag" ]]
-          [[ "$GITHUB_REF" == refs/tags/v* ]]
-          tag_commit="$(git rev-parse --verify "$GITHUB_REF^{commit}")"
-          checkout_commit="$(git rev-parse --verify 'HEAD^{commit}')"
-          [[ "$tag_commit" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$tag_commit" == "$checkout_commit" ]]
-          [[ "$tag_commit" == "$GITHUB_SHA" ]]
-          echo "commit=$tag_commit" >> "$GITHUB_OUTPUT"
-          echo "Pinned tag $GITHUB_REF_NAME to $tag_commit"
-
-      - name: Verify live tag target before tests and build
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          /usr/bin/python3 scripts/verify_release_safety.py \
-            --repository "$GITHUB_REPOSITORY" \
-            --tag "$GITHUB_REF_NAME" \
-            --expected-commit "${{ steps.pin.outputs.commit }}"
-
-      - name: Install offline test and Debian build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential devscripts debhelper dpkg-dev dh-python python3 python3-pyqt6 rsync
-
-      - name: Run offline unit tests (no device operations)
-        env:
-          QT_QPA_PLATFORM: offscreen
-          PYTHONDONTWRITEBYTECODE: "1"
-        run: /usr/bin/python3 scripts/run_release_tests.py
-
-      - name: Compile Python
-        run: |
-          /usr/bin/python3 -m compileall -q src tests scripts
-          find src tests scripts -type d -name __pycache__ -prune -exec rm -rf {} +
-
-      - name: Build Debian source and binary packages
-        run: dpkg-buildpackage -us -uc
-
-      - name: Stage candidate build outputs
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p release-bundle/assets
-          shopt -s nullglob
-          candidates=(../*.deb ../*.changes ../*.buildinfo ../*.dsc ../*.tar.*)
-          if (( ${#candidates[@]} == 0 )); then
-            echo "No Debian build outputs were produced" >&2
-            exit 1
-          fi
-          cp -- "${candidates[@]}" release-bundle/assets/
-
-      - name: Validate package identity and checksums
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' \
-            > "$RUNNER_TEMP/existing-release-tags.txt"
-          /usr/bin/python3 scripts/release_gate.py \
-            --tag "$GITHUB_REF_NAME" \
-            --tag-commit "${{ steps.pin.outputs.commit }}" \
-            --checkout-commit "$(git rev-parse --verify 'HEAD^{commit}')" \
-            --changelog debian/changelog \
-            --artifacts release-bundle/assets \
-            --manifest-output release-bundle/manifest.json \
-            --release-tags-file "$RUNNER_TEMP/existing-release-tags.txt"
-
-      - name: Recheck live tag before staging candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          /usr/bin/python3 scripts/verify_release_safety.py \
-            --repository "$GITHUB_REPOSITORY" \
-            --tag "$GITHUB_REF_NAME" \
-            --expected-commit "${{ steps.pin.outputs.commit }}"
-
-      - name: Upload validated release candidate
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - name: Download unverified tag build by exact artifact ID
+        id: download_tag
+        if: needs.build.result == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
-          name: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
-          path: release-bundle/
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: tag-candidate
+
+      - name: Parse and validate inert tag metadata
+        id: metadata
+        if: steps.checkout.outcome == 'success' && steps.download_tag.outcome == 'success'
+        shell: bash
+        env:
+          EXPECTED_TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
+        run: |
+          set -euo pipefail
+          git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME" > "$RUNNER_TEMP/tag-message.txt"
+          /usr/bin/python3 scripts/release_pipeline.py tag-metadata \
+            --message-file "$RUNNER_TEMP/tag-message.txt" --output "$RUNNER_TEMP/tag-metadata.json"
+          commit="$(git rev-parse --verify "refs/tags/$GITHUB_REF_NAME^{commit}")"
+          [[ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" == "tag" ]]
+          tag_object="$(git rev-parse --verify "refs/tags/$GITHUB_REF_NAME")"
+          [[ "$tag_object" == "$EXPECTED_TAG_OBJECT" ]] || {
+            echo "Annotated tag object changed between build and comparison; HOLD" >&2
+            exit 1
+          }
+          /usr/bin/python3 scripts/release_pipeline.py validate-tag \
+            --metadata "$RUNNER_TEMP/tag-metadata.json" --tag "$GITHUB_REF_NAME" --commit "$commit"
+          /usr/bin/python3 scripts/release_pipeline.py tag-identity \
+            --tag "$GITHUB_REF_NAME" --tag-object "$tag_object" --commit "$commit" \
+            --output "$RUNNER_TEMP/tag-identity.json"
+          echo "metadata=$RUNNER_TEMP/tag-metadata.json" >> "$GITHUB_OUTPUT"
+          echo "tag_object=$tag_object" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the exact RC artifact and verify GitHub provenance
+        id: fetchrc
+        if: always() && steps.metadata.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ -f "$RUNNER_TEMP/tag-metadata.json" ]]; then
+            /usr/bin/python3 scripts/release_pipeline.py fetch-rc \
+              --metadata "$RUNNER_TEMP/tag-metadata.json" \
+              --repository "$GITHUB_REPOSITORY" --output accepted-rc
+          else
+            mkdir -p accepted-rc
+          fi
+
+      - name: Compare exact accepted RC with tag candidate
+        id: compare
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p comparison
+          if [[ "${{ needs.build.result }}" != "success" || "${{ steps.checkout.outcome }}" != "success" || "${{ steps.download_tag.outcome }}" != "success" || "${{ steps.metadata.outcome }}" != "success" || "${{ steps.fetchrc.outcome }}" != "success" ]]; then
+            /usr/bin/python3 scripts/release_pipeline.py hold --output comparison \
+              --reason "A required build, tag metadata, or RC artifact/provenance prerequisite failed or was skipped; do not publish."
+            echo "decision=HOLD" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          /usr/bin/python3 scripts/release_pipeline.py compare \
+            --left accepted-rc --right tag-candidate --output comparison \
+            --tag-identity "$RUNNER_TEMP/tag-identity.json"
+          decision="$(jq -r '.decision' comparison/comparison.json)"
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+
+      - name: Recheck live tag before any candidate is verified
+        id: finalref
+        if: success() && steps.compare.outputs.decision == 'PASS'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ github.sha }}
+          RELEASE_TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 scripts/verify_release_safety.py \
+            --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --expected-commit "$RELEASE_COMMIT" \
+            --expected-tag-object "$RELEASE_TAG_OBJECT"
+
+      - name: Attach tag and RC provenance to diagnostics
+        if: always()
+        env:
+          RC_METADATA: ${{ runner.temp }}/tag-metadata.json
+          RC_TAG_IDENTITY: ${{ runner.temp }}/tag-identity.json
+          TAG_CANDIDATE_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          PACKAGE_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p comparison
+          [[ ! -f tag-candidate/manifest.json ]] || cp tag-candidate/manifest.json comparison/tag-candidate-manifest.json
+          [[ ! -f accepted-rc/manifest.json ]] || cp accepted-rc/manifest.json comparison/accepted-rc-manifest.json
+          [[ ! -f accepted-rc/rc-provenance.json ]] || cp accepted-rc/rc-provenance.json comparison/rc-provenance.json
+          [[ ! -f rc-accepted-binding/comparison.json ]] || cp rc-accepted-binding/comparison.json comparison/accepted-rc-binding.json
+          [[ ! -f rc-accepted-binding/comparison.md ]] || cp rc-accepted-binding/comparison.md comparison/accepted-rc-binding.md
+          [[ ! -f "$RC_METADATA" ]] || cp "$RC_METADATA" comparison/tag-metadata.json
+          [[ ! -f "$RC_TAG_IDENTITY" ]] || cp "$RC_TAG_IDENTITY" comparison/tag-identity.json
+          RC_METADATA_FOUND=false
+          [[ ! -f comparison/tag-metadata.json ]] || RC_METADATA_FOUND=true
+          export RC_METADATA_FOUND
+          /usr/bin/python3 -c 'import json,os,pathlib; p=pathlib.Path("comparison/tag-build-provenance.json"); p.write_text(json.dumps({"repository":os.environ.get("GITHUB_REPOSITORY"),"run_id":os.environ.get("GITHUB_RUN_ID"),"run_attempt":os.environ.get("GITHUB_RUN_ATTEMPT"),"tag":os.environ.get("GITHUB_REF_NAME"),"commit":os.environ.get("GITHUB_SHA"),"version":os.environ.get("PACKAGE_VERSION"),"unverified_tag_artifact_id":os.environ.get("TAG_CANDIDATE_ARTIFACT_ID"),"rc_metadata_available":os.environ.get("RC_METADATA_FOUND")=="true"},sort_keys=True,indent=2)+"\n")'
+
+      - name: Prepare separately identified verified candidate
+        if: success() && steps.compare.outputs.decision == 'PASS' && steps.finalref.outcome == 'success'
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir verified-candidate
+          cp -a tag-candidate/. verified-candidate/
+          /usr/bin/python3 scripts/release_pipeline.py attach-comparison \
+            --bundle verified-candidate --comparison comparison/comparison.json \
+            --rc-provenance accepted-rc/rc-provenance.json \
+            --tag-metadata "$RUNNER_TEMP/tag-metadata.json" \
+            --tag-identity "$RUNNER_TEMP/tag-identity.json" \
+            --expected-tag-object "${{ needs.build.outputs.tag_object }}"
+          cp comparison/comparison.md verified-candidate/release-comparison.md
+
+      - name: Upload verified release candidate (not a GitHub Release)
+        if: success() && steps.compare.outputs.decision == 'PASS' && steps.finalref.outcome == 'success'
+        id: verified
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: verified-release-candidate-${{ needs.build.outputs.version }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verified-candidate/
           if-no-files-found: error
           compression-level: 0
-          retention-days: 7
+          retention-days: 90
 
-      - name: Require administrator review before any Release operation
+      - name: Record the final pipeline decision separately from the comparison verdict
+        if: always()
         env:
-          EXPECTED_BUILD_SHA: ${{ steps.pin.outputs.commit }}
+          FINAL_ARTIFACT_ID: ${{ steps.verified.outputs.artifact-id }}
+          EXPECTED_TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
+        run: |
+          set -euo pipefail
+          mkdir -p comparison
+          /usr/bin/python3 scripts/release_pipeline.py finalize \
+            --output comparison \
+            --comparison comparison/comparison.json \
+            --evidence "tag_candidate_manifest=tag-candidate/manifest.json" \
+            --evidence "accepted_rc_manifest=accepted-rc/manifest.json" \
+            --evidence "accepted_rc_provenance=accepted-rc/rc-provenance.json" \
+            --require "build_job=${{ needs.build.result }}" \
+            --require "checkout=${{ steps.checkout.outcome }}" \
+            --require "download_tag=${{ steps.download_tag.outcome }}" \
+            --require "tag_metadata=${{ steps.metadata.outcome }}" \
+            --require "fetch_rc=${{ steps.fetchrc.outcome }}" \
+            --require "compare=${{ steps.compare.outcome }}" \
+            --require "final_live_ref=${{ steps.finalref.outcome }}" \
+            --require "verified_candidate_upload=${{ steps.verified.outcome }}" \
+            --final-artifact-id "$FINAL_ARTIFACT_ID" \
+            --tag-identity "$RUNNER_TEMP/tag-identity.json" \
+            --expected-tag-object "$EXPECTED_TAG_OBJECT"
+
+      - name: Upload comparison, final decision, and diagnostic report
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: release-comparison-${{ github.run_id }}-${{ github.run_attempt }}
+          path: comparison/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Summarize decision and manual publication boundary
+        if: always()
+        env:
+          VERIFIED_ARTIFACT_ID: ${{ steps.verified.outputs.artifact-id }}
         run: |
           set -euo pipefail
           {
-            echo "## Release candidate staged; no GitHub Release was created or published"
+            echo "## Formal tag build comparison"
             echo
-            echo "Candidate tag: \`$GITHUB_REF_NAME\`"
-            echo "Package version: \`${GITHUB_REF_NAME#v}\`"
-            echo "Build commit: \`$EXPECTED_BUILD_SHA\`"
-            echo "Artifact: \`release-candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT\` (7-day retention)"
+            decision=HOLD
+            if [[ -f comparison/final-decision.json ]]; then
+              decision="$(jq -r '.decision' comparison/final-decision.json)"
+            fi
+            comparison="unavailable"
+            if [[ -f comparison/comparison.json ]]; then
+              comparison="$(jq -r '.decision' comparison/comparison.json)"
+            fi
+            echo "Comparison verdict: \`$comparison\`; final pipeline decision: \`$decision\`."
             echo
-            echo "Before an administrator creates or publishes a Release, manually verify that the current remote tag still peels to the build commit above and that an Active tag Ruleset covers \`refs/tags/v*\` with updates and deletions restricted and no bypass actors. Ruleset information is not machine-audited by this workflow."
-            echo
-            echo "GitHub does not offer an atomic publish-if-tag-still-points-to-SHA operation. Do not publish if either check is unavailable or fails."
+            if [[ "$decision" == "PASS" ]]; then
+              echo "Status: PASS; verified artifact ID: \`$VERIFIED_ARTIFACT_ID\`."
+              echo "Annotated tag object: \`$(jq -r '.annotated_tag_object' verified-candidate/tag-identity.json)\`; tag target commit: \`$(jq -r '.tag_commit' verified-candidate/tag-identity.json)\`."
+              echo "Before publication, an independent human must review any listed \`.changes\`/\`.buildinfo\` byte differences and the full comparison evidence."
+              echo "No GitHub Release was created, changed, or published. An administrator must inspect the exact tag ref, Active Ruleset and comparison report, then obtain explicit product-owner publication approval."
+            else
+              echo "Status: HOLD. Do not publish. A verified-release-candidate-named artifact is a label only: it is usable only if this run succeeded and final-decision.json records PASS with matching artifact ID, evidence, administrator check, and product-owner approval."
+              echo "The comparison report records required hash, environment, package-file, maintainer-script, and metadata differences where available."
+              echo "HOLD reasons from the final decision record:"
+              if [[ -f comparison/final-decision.json ]]; then
+                jq -r '.reasons[]?' comparison/final-decision.json | sed 's/^/- /'
+              fi
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

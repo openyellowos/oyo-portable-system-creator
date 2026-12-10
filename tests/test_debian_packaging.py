@@ -172,9 +172,9 @@ class DebianPackagingTests(unittest.TestCase):
         self.assertFalse((ROOT / "packaging/oyo-portable-system-creator").exists())
         self.assertIn("Polkit", read("docs/polkit-privilege-boundary.md"))
 
-        workflow = read(".github/workflows/build-release.yml")
+        workflow = read(".github/workflows/release-build.yml")
         self.assertIn(
-            "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+            "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f",
             workflow,
         )
         self.assertNotRegex(workflow, r"(?i)gh\s+release\s+(create|upload|edit)")

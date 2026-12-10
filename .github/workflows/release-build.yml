@@ -1,0 +1,265 @@
+name: Shared Debian release build
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Immutable source ref resolved by the caller
+        required: true
+        type: string
+      mode:
+        description: rc or tag
+        required: true
+        type: string
+      slot:
+        description: Unique build slot (for independent RC builds)
+        required: true
+        type: string
+      tag:
+        description: Expected stable release tag (tag mode only)
+        required: false
+        type: string
+    outputs:
+      artifact_id:
+        description: ID of the unverified build artifact; never a published release asset
+        value: ${{ jobs.build.outputs.artifact_id }}
+      version:
+        description: Package version derived from debian/changelog
+        value: ${{ jobs.build.outputs.version }}
+      manifest_sha256:
+        description: SHA-256 of the build manifest
+        value: ${{ jobs.build.outputs.manifest_sha256 }}
+      deb_sha256:
+        description: SHA-256 of the built Debian binary
+        value: ${{ jobs.build.outputs.deb_sha256 }}
+      tag_object:
+        description: Original annotated tag object SHA captured by the build job
+        value: ${{ jobs.build.outputs.tag_object }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Clean ${{ inputs.mode }} build (${{ inputs.slot }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      version: ${{ steps.identity.outputs.version }}
+      manifest_sha256: ${{ steps.hashes.outputs.manifest_sha256 }}
+      deb_sha256: ${{ steps.hashes.outputs.deb_sha256 }}
+      tag_object: ${{ steps.identity.outputs.tag_object }}
+    steps:
+      - name: Check out exact requested source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential devscripts debhelper dpkg-dev dh-python python3 python3-pyqt6 rsync
+
+      - name: Pin checkout, resolve changelog version, and validate release tag
+        id: identity
+        env:
+          BUILD_MODE: ${{ inputs.mode }}
+          EXPECTED_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_MODE" == "rc" || "$BUILD_MODE" == "tag" ]]
+          commit="$(git rev-parse --verify 'HEAD^{commit}')"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$BUILD_MODE" == "tag" ]]; then
+            [[ "$GITHUB_REF_TYPE" == "tag" ]]
+            [[ "$EXPECTED_TAG" == "$GITHUB_REF_NAME" ]]
+            tag_commit="$(git rev-parse --verify "refs/tags/$EXPECTED_TAG^{commit}")"
+            [[ "$tag_commit" == "$commit" && "$commit" == "$GITHUB_SHA" ]]
+            [[ "$(git cat-file -t "refs/tags/$EXPECTED_TAG")" == "tag" ]]
+            tag_object="$(git rev-parse --verify "refs/tags/$EXPECTED_TAG")"
+            echo "tag_object=$tag_object" >> "$GITHUB_OUTPUT"
+          fi
+          workflow_sha="${GITHUB_WORKFLOW_SHA:?GitHub workflow source SHA is required}"
+          [[ "$workflow_sha" == "$commit" ]] || {
+            echo "Caller workflow source $workflow_sha differs from checked-out source $commit; HOLD" >&2
+            exit 1
+          }
+          /usr/bin/python3 scripts/release_pipeline.py version --changelog debian/changelog --output "$RUNNER_TEMP/version.json"
+          version="$(jq -r '.version' "$RUNNER_TEMP/version.json")"
+          tag="$(jq -r '.tag' "$RUNNER_TEMP/version.json")"
+          if [[ "$BUILD_MODE" == "tag" && "$tag" != "$EXPECTED_TAG" ]]; then
+            echo "Tag/changelog version mismatch; HOLD" >&2
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Checked out immutable commit $commit; package version $version"
+
+      - name: Parse annotated tag metadata (tag builds only)
+        if: inputs.mode == 'tag'
+        id: tagmeta
+        shell: bash
+        run: |
+          set -euo pipefail
+          message="$RUNNER_TEMP/tag-message.txt"
+          metadata="$RUNNER_TEMP/tag-metadata.json"
+          git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME" > "$message"
+          /usr/bin/python3 scripts/release_pipeline.py tag-metadata --message-file "$message" --output "$metadata"
+          /usr/bin/python3 scripts/release_pipeline.py validate-tag --metadata "$metadata" \
+            --tag "$GITHUB_REF_NAME" --commit "${{ steps.identity.outputs.commit }}"
+          echo "metadata=$metadata" >> "$GITHUB_OUTPUT"
+
+      - name: Verify live annotated tag target before build (tag builds only)
+        if: inputs.mode == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_COMMIT: ${{ steps.identity.outputs.commit }}
+          RELEASE_TAG_OBJECT: ${{ steps.identity.outputs.tag_object }}
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 scripts/verify_release_safety.py \
+            --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --expected-commit "$RELEASE_COMMIT" \
+            --expected-tag-object "$RELEASE_TAG_OBJECT"
+
+      - name: Read existing Git tags and GitHub Releases (fail closed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' \
+            > "$RUNNER_TEMP/existing-git-tags.txt"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' \
+            > "$RUNNER_TEMP/existing-release-tags.txt"
+          mode=pre-tag
+          current_tag=""
+          if [[ "${{ inputs.mode }}" == "tag" ]]; then
+            mode=tag-build
+            current_tag="$GITHUB_REF_NAME"
+          fi
+          collision_args=(
+            --version "${{ steps.identity.outputs.version }}" --mode "$mode"
+            --git-tags "$RUNNER_TEMP/existing-git-tags.txt"
+            --release-tags "$RUNNER_TEMP/existing-release-tags.txt"
+          )
+          if [[ -n "$current_tag" ]]; then
+            collision_args+=(--current-tag "$current_tag")
+          fi
+          /usr/bin/python3 scripts/release_pipeline.py check-collisions "${collision_args[@]}"
+
+      - name: Record actual runner, toolchain, and build dependency versions outside source tree
+        env:
+          RUNNER_LABEL: ubuntu-24.04
+          RELEASE_COMMIT: ${{ steps.identity.outputs.commit }}
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 scripts/release_pipeline.py environment \
+            --workflow .github/workflows/release-build.yml \
+            --output "$RUNNER_TEMP/environment.json"
+
+      - name: Run full offline test suite (no skips)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: /usr/bin/python3 scripts/run_release_tests.py
+
+      - name: Compile Python
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -m compileall -q src tests scripts
+          find src tests scripts -type d -name __pycache__ -prune -exec rm -rf {} +
+
+      - name: Build Debian source and binary packages
+        run: dpkg-buildpackage -us -uc
+
+      - name: Stage package artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-bundle/assets
+          shopt -s nullglob
+          candidates=(../*.deb ../*.changes ../*.buildinfo ../*.dsc ../*.tar.*)
+          if (( ${#candidates[@]} == 0 )); then
+            echo "No Debian build outputs were produced" >&2
+            exit 1
+          fi
+          cp -- "${candidates[@]}" release-bundle/assets/
+          cp -- "$RUNNER_TEMP/environment.json" release-bundle/environment.json
+
+      - name: Validate package and generate base integrity manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' \
+            > "$RUNNER_TEMP/release-tags.txt"
+          /usr/bin/python3 scripts/release_gate.py \
+            --tag "${{ steps.identity.outputs.tag }}" \
+            --tag-commit "${{ steps.identity.outputs.commit }}" \
+            --checkout-commit "$(git rev-parse --verify 'HEAD^{commit}')" \
+            --changelog debian/changelog --artifacts release-bundle/assets \
+            --manifest-output "$RUNNER_TEMP/base-manifest.json" \
+            --release-tags-file "$RUNNER_TEMP/release-tags.txt"
+          /usr/bin/python3 scripts/release_pipeline.py manifest \
+            --base "$RUNNER_TEMP/base-manifest.json" \
+            --environment "$RUNNER_TEMP/environment.json" \
+            --assets release-bundle/assets \
+            --commit "${{ steps.identity.outputs.commit }}" \
+            --output release-bundle/manifest.json
+
+      - name: Recheck live tag before candidate staging (tag builds only)
+        if: inputs.mode == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_COMMIT: ${{ steps.identity.outputs.commit }}
+          RELEASE_TAG_OBJECT: ${{ steps.identity.outputs.tag_object }}
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 scripts/verify_release_safety.py \
+            --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --expected-commit "$RELEASE_COMMIT" \
+            --expected-tag-object "$RELEASE_TAG_OBJECT"
+
+      - name: Compute manifest and binary hashes
+        id: hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb="$(find release-bundle/assets -maxdepth 1 -type f -name '*.deb' -print -quit)"
+          [[ -n "$deb" ]]
+          echo "manifest_sha256=$(sha256sum release-bundle/manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "deb_sha256=$(sha256sum "$deb" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload unverified build artifact
+        id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: unverified-${{ inputs.mode }}-build-${{ steps.identity.outputs.version }}-${{ steps.identity.outputs.commit }}-${{ inputs.slot }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-bundle/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Summarize immutable build evidence
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          MANIFEST_SHA: ${{ steps.hashes.outputs.manifest_sha256 }}
+          DEB_SHA: ${{ steps.hashes.outputs.deb_sha256 }}
+        run: |
+          {
+            echo "## Unverified build (comparison required)"
+            echo
+            echo "Mode: \`${{ inputs.mode }}\`; slot: \`${{ inputs.slot }}\`; package version: \`${{ steps.identity.outputs.version }}\`"
+            echo "Commit: \`${{ steps.identity.outputs.commit }}\`; artifact ID: \`$ARTIFACT_ID\`"
+            echo "Manifest SHA-256: \`$MANIFEST_SHA\`; .deb SHA-256: \`$DEB_SHA\`"
+            echo "Artifact expires after 90 days. This artifact is not release-approved."
+            echo "The ubuntu-24.04 label is mutable; the actual image and toolchain are recorded and fingerprinted."
+          } >> "$GITHUB_STEP_SUMMARY"

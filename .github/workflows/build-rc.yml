@@ -1,13 +1,10 @@
-name: Build pre-tag release candidate
+name: Build and compare release candidate
 
 on:
-  push:
-    branches:
-      - ci/pretag-rc-build
   workflow_dispatch:
     inputs:
       ref:
-        description: "Commit SHA or branch to build (default: main)"
+        description: "Branch or full commit SHA to resolve once and build"
         required: false
         default: main
 
@@ -15,21 +12,22 @@ permissions:
   contents: read
 
 jobs:
-  build_rc:
-    name: Build and validate release candidate (no tag or Release)
+  resolve:
+    name: Resolve source commit once
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      commit: ${{ steps.pin.outputs.commit }}
     steps:
-      - name: Check out requested ref
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Check out requested reference
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ inputs.ref || 'main' }}
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Pin source commit
+      - name: Pin resolved commit
         id: pin
         shell: bash
         run: |
@@ -37,71 +35,190 @@ jobs:
           commit="$(git rev-parse --verify 'HEAD^{commit}')"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "Pinned source to $commit"
+          echo "Resolved requested ref to immutable source commit $commit"
 
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential devscripts debhelper dpkg-dev dh-python python3 python3-pyqt6 rsync
+  build_a:
+    name: Independent clean RC build A
+    needs: resolve
+    uses: ./.github/workflows/release-build.yml
+    with:
+      ref: ${{ needs.resolve.outputs.commit }}
+      mode: rc
+      slot: a
+    permissions:
+      contents: read
 
-      - name: Run offline tests (no skips)
+  build_b:
+    name: Independent clean RC build B
+    needs: resolve
+    uses: ./.github/workflows/release-build.yml
+    with:
+      ref: ${{ needs.resolve.outputs.commit }}
+      mode: rc
+      slot: b
+    permissions:
+      contents: read
+
+  compare:
+    name: Compare clean builds and retain accepted RC
+    needs: [resolve, build_a, build_b]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out exact tested commit
+        id: checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          persist-credentials: false
+      - name: Verify dependent job results and artifact IDs before any comparison
+        id: requirements
+        if: always()
         env:
-          QT_QPA_PLATFORM: offscreen
-          PYTHONDONTWRITEBYTECODE: "1"
-        run: /usr/bin/python3 scripts/run_release_tests.py
-
-      - name: Compile Python
+          RESOLVE_RESULT: ${{ needs.resolve.result }}
+          BUILD_A_RESULT: ${{ needs.build_a.result }}
+          BUILD_B_RESULT: ${{ needs.build_b.result }}
+          BUILD_A_ARTIFACT_ID: ${{ needs.build_a.outputs.artifact_id }}
+          BUILD_B_ARTIFACT_ID: ${{ needs.build_b.outputs.artifact_id }}
         run: |
-          /usr/bin/python3 -m compileall -q src tests scripts
-          find src tests scripts -type d -name __pycache__ -prune -exec rm -rf {} +
-
-      - name: Build Debian source and binary packages
-        run: dpkg-buildpackage -us -uc
-
-      - name: Stage candidate artifacts
+          set -euo pipefail
+          mkdir -p comparison
+          /usr/bin/python3 scripts/release_pipeline.py requirements \
+            --output comparison/rc-requirements.json --github-output "$GITHUB_OUTPUT" \
+            --require "resolve=$RESOLVE_RESULT" \
+            --require "build_a=$BUILD_A_RESULT" \
+            --require "build_b=$BUILD_B_RESULT" \
+            --artifact-id "build_a=$BUILD_A_ARTIFACT_ID" \
+            --artifact-id "build_b=$BUILD_B_ARTIFACT_ID"
+      - name: Download build A by artifact ID
+        if: always() && steps.requirements.outputs.ready == '1'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: ${{ needs.build_a.outputs.artifact_id }}
+          path: rc-a
+      - name: Download build B by artifact ID
+        if: always() && steps.requirements.outputs.ready == '1'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: ${{ needs.build_b.outputs.artifact_id }}
+          path: rc-b
+      - name: Compare the two independent builds
+        id: compare
+        if: always() && steps.requirements.outputs.ready == '1'
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p release-bundle/assets
-          shopt -s nullglob
-          candidates=(../*.deb ../*.changes ../*.buildinfo ../*.dsc ../*.tar.*)
-          if (( ${#candidates[@]} == 0 )); then
-            echo "No Debian build outputs were produced" >&2
-            exit 1
-          fi
-          cp -- "${candidates[@]}" release-bundle/assets/
-
-      - name: Validate candidate identity and checksums
+          mkdir -p comparison
+          /usr/bin/python3 scripts/release_pipeline.py compare --left rc-a --right rc-b --output comparison
+          echo "decision=$(jq -r '.decision' comparison/comparison.json)" >> "$GITHUB_OUTPUT"
+      - name: Prepare accepted RC attestation bundle
+        if: success()
+        id: attest
         env:
-          GH_TOKEN: ${{ github.token }}
+          FIRST_ARTIFACT_ID: ${{ needs.build_a.outputs.artifact_id }}
+          SECOND_ARTIFACT_ID: ${{ needs.build_b.outputs.artifact_id }}
+        shell: bash
         run: |
           set -euo pipefail
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' \
-            > "$RUNNER_TEMP/existing-release-tags.txt"
-          /usr/bin/python3 scripts/release_gate.py \
-            --tag v1.0.0 \
-            --tag-commit "${{ steps.pin.outputs.commit }}" \
-            --checkout-commit "$(git rev-parse --verify 'HEAD^{commit}')" \
-            --changelog debian/changelog \
-            --artifacts release-bundle/assets \
-            --manifest-output release-bundle/manifest.json \
-            --release-tags-file "$RUNNER_TEMP/existing-release-tags.txt"
-
-      - name: Upload release candidate
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: rc-v1.0.0-${{ steps.pin.outputs.commit }}
-          path: release-bundle/
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Summarize
+          mkdir accepted-rc
+          cp -a rc-a/. accepted-rc/
+          /usr/bin/python3 scripts/release_pipeline.py attest \
+            --bundle accepted-rc --second rc-b --comparison comparison/comparison.json \
+            --first-artifact-id "$FIRST_ARTIFACT_ID" --second-artifact-id "$SECOND_ARTIFACT_ID"
+          cp comparison/comparison.md accepted-rc/pretag-comparison.md
+      - name: Add build IDs and manifest evidence to the diagnostic bundle
+        if: always()
+        env:
+          BUILD_A_ARTIFACT_ID: ${{ needs.build_a.outputs.artifact_id }}
+          BUILD_B_ARTIFACT_ID: ${{ needs.build_b.outputs.artifact_id }}
+          BUILD_VERSION: ${{ needs.build_a.outputs.version }}
+          SOURCE_COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
+          set -euo pipefail
+          mkdir -p comparison
+          [[ ! -f rc-a/manifest.json ]] || cp rc-a/manifest.json comparison/build-a-manifest.json
+          [[ ! -f rc-b/manifest.json ]] || cp rc-b/manifest.json comparison/build-b-manifest.json
+          BUILD_A_ARTIFACT_ID="$BUILD_A_ARTIFACT_ID" BUILD_B_ARTIFACT_ID="$BUILD_B_ARTIFACT_ID" \
+          BUILD_VERSION="$BUILD_VERSION" SOURCE_COMMIT="$SOURCE_COMMIT" \
+          /usr/bin/python3 -c 'import json, os, pathlib; p=pathlib.Path("comparison/build-provenance.json"); p.write_text(json.dumps({"run_id":os.environ.get("GITHUB_RUN_ID"),"run_attempt":os.environ.get("GITHUB_RUN_ATTEMPT"),"commit":os.environ.get("SOURCE_COMMIT"),"version":os.environ.get("BUILD_VERSION"),"build_artifact_ids":[os.environ.get("BUILD_A_ARTIFACT_ID"),os.environ.get("BUILD_B_ARTIFACT_ID")]},sort_keys=True,indent=2)+"\n")'
+      - name: Upload verified RC bundle
+        if: success()
+        id: accepted
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: rc-accepted-${{ needs.build_a.outputs.version }}-${{ needs.resolve.outputs.commit }}-${{ github.run_attempt }}
+          path: accepted-rc/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+      - name: Record the final RC decision separately from the comparison verdict
+        if: always()
+        env:
+          ACCEPTED_ARTIFACT_ID: ${{ steps.accepted.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          mkdir -p comparison
+          /usr/bin/python3 scripts/release_pipeline.py finalize \
+            --output comparison \
+            --comparison comparison/comparison.json \
+            --evidence "build_a_manifest=rc-a/manifest.json" \
+            --evidence "build_b_manifest=rc-b/manifest.json" \
+            --evidence "accepted_rc_manifest=accepted-rc/manifest.json" \
+            --require "resolve=${{ needs.resolve.result }}" \
+            --require "checkout=${{ steps.checkout.outcome }}" \
+            --require "build_a=${{ needs.build_a.result }}" \
+            --require "build_b=${{ needs.build_b.result }}" \
+            --require "requirements=${{ steps.requirements.outcome }}" \
+            --require "compare=${{ steps.compare.outcome }}" \
+            --require "attestation=${{ steps.attest.outcome }}" \
+            --require "accepted_rc_upload=${{ steps.accepted.outcome }}" \
+            --final-artifact-id "$ACCEPTED_ARTIFACT_ID"
+      - name: Upload comparison, final decision, and HOLD diagnostics
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: rc-comparison-${{ github.run_id }}-${{ github.run_attempt }}
+          path: comparison/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Summarize RC decision and retention
+        if: always()
+        env:
+          ACCEPTED_ARTIFACT_ID: ${{ steps.accepted.outputs.artifact-id }}
+          BUILD_A_ARTIFACT_ID: ${{ needs.build_a.outputs.artifact_id }}
+          BUILD_B_ARTIFACT_ID: ${{ needs.build_b.outputs.artifact_id }}
+          BUILD_VERSION: ${{ needs.build_a.outputs.version }}
+        run: |
+          set -euo pipefail
           {
-            echo "## Pre-tag release candidate"
+            echo "## Pre-tag RC decision"
             echo
-            echo "Source commit: \`${{ steps.pin.outputs.commit }}\`"
-            echo "Version: \`1.0.0\` (from debian/changelog)"
-            echo "No Git tag or GitHub Release was created."
-            echo "Artifact: \`rc-v1.0.0-${{ steps.pin.outputs.commit }}\` (7-day retention)"
+            decision=HOLD
+            if [[ -f comparison/final-decision.json ]]; then
+              decision="$(jq -r '.decision' comparison/final-decision.json)"
+            fi
+            comparison="unavailable"
+            if [[ -f comparison/comparison.json ]]; then
+              comparison="$(jq -r '.decision' comparison/comparison.json)"
+            fi
+            echo "Comparison verdict: \`$comparison\`; final pipeline decision: \`$decision\`."
+            echo
+            if [[ "$decision" == "PASS" ]]; then
+              echo "Status: PASS (two clean builds matched; no release tag or Release was created)"
+              echo "Accepted artifact ID: \`$ACCEPTED_ARTIFACT_ID\`"
+              echo "Accepted artifact: \`rc-accepted-$BUILD_VERSION-${{ needs.resolve.outputs.commit }}-${{ github.run_attempt }}\` (90-day Actions retention)"
+              echo "Accepted manifest SHA-256: \`$(sha256sum accepted-rc/manifest.json | cut -d' ' -f1)\`"
+              echo "Accepted .deb SHA-256: \`$(jq -r '.assets[] | select(.name | endswith(".deb")) | .sha256' accepted-rc/manifest.json)\`"
+              echo "Use the exact accepted artifact ID, manifest SHA-256 and deb SHA-256 in the annotated tag metadata after hardware acceptance and explicit approval."
+            else
+              echo "Status: HOLD. Do not create a release tag. An rc-accepted-named artifact is a label only: it is usable only if this run succeeded and final-decision.json records PASS with matching artifact ID, evidence, administrator check, and product-owner approval."
+              echo "Build artifacts: \`$BUILD_A_ARTIFACT_ID\`, \`$BUILD_B_ARTIFACT_ID\`; comparison artifact: \`rc-comparison-${{ github.run_id }}-${{ github.run_attempt }}\`."
+              echo "HOLD reasons from the final decision record:"
+              if [[ -f comparison/final-decision.json ]]; then
+                jq -r '.reasons[]?' comparison/final-decision.json | sed 's/^/- /'
+              fi
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
