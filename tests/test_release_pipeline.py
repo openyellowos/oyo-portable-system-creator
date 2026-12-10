@@ -1,0 +1,410 @@
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+from release_pipeline import (
+    BUILD_PACKAGES,
+    PipelineError,
+    _download_artifact,
+    attach_comparison,
+    check_collisions,
+    compare_bundles,
+    create_rc_attestation,
+    environment_record,
+    extract_zip_safely,
+    parse_tag_metadata,
+    validate_tag_identity,
+    verify_and_fetch_rc,
+    version_from_changelog,
+)
+
+
+PACKAGE = "oyo-portable-system-creator"
+VERSION = "2.3.4"
+COMMIT = "a" * 40
+COMMIT_B = "b" * 40
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def make_deb(path, *, postinst="#!/bin/sh\nexit 0\n", payload="expected\n"):
+    root = path.parent.parent / (path.stem + "-root")
+    control = root / "DEBIAN"
+    control.mkdir(parents=True)
+    (control / "control").write_text(
+        f"Package: {PACKAGE}\nVersion: {VERSION}\nArchitecture: amd64\nMaintainer: Test <test@example.invalid>\nDescription: fixture\n",
+        encoding="utf-8",
+    )
+    script = control / "postinst"
+    script.write_text(postinst, encoding="utf-8")
+    script.chmod(0o755)
+    content = root / "usr/share/fixture"
+    content.parent.mkdir(parents=True)
+    content.write_text(payload, encoding="utf-8")
+    subprocess.run(["dpkg-deb", "--build", str(root), str(path)], check=True, capture_output=True)
+
+
+def make_bundle(root: Path, *, postinst="#!/bin/sh\nexit 0\n", payload="expected\n", build_date="2026-12-10 00:00:00 UTC", fingerprint="1" * 64, commit=COMMIT, version=VERSION):
+    root.mkdir(parents=True, exist_ok=True)
+    assets = root / "assets"
+    assets.mkdir()
+    deb = assets / f"{PACKAGE}_{version}_amd64.deb"
+    make_deb(deb, postinst=postinst, payload=payload)
+    (assets / f"{PACKAGE}_{version}_amd64.changes").write_text(
+        f"Format: 1.8\nSource: {PACKAGE}\nVersion: {version}\nArchitecture: source amd64\nDistribution: unstable\nBuild-Date: {build_date}\n",
+        encoding="utf-8",
+    )
+    (assets / f"{PACKAGE}_{version}_amd64.buildinfo").write_text(
+        f"Format: 1.0\nSource: {PACKAGE}\nVersion: {version}\nArchitecture: amd64\nBuild-Date: {build_date}\n",
+        encoding="utf-8",
+    )
+    (assets / f"{PACKAGE}_{version}.dsc").write_text(
+        f"Format: 3.0 (native)\nSource: {PACKAGE}\nVersion: {version}\n",
+        encoding="utf-8",
+    )
+    (assets / f"{PACKAGE}_{version}.tar.xz").write_bytes(b"source bytes\n")
+    packages = {name: "13.14.1" for name in BUILD_PACKAGES}
+    if fingerprint != "1" * 64:
+        packages["debhelper"] = "13.14.2"
+    comparable = {
+        "runner_label": "ubuntu-24.04", "runner_image_os": "ubuntu24", "runner_image_version": "image-1",
+        "os_release": {"ID": "ubuntu", "VERSION_ID": "24.04"}, "architecture": "X64",
+        "kernel_release": "6.8", "packages": packages, "common_workflow_sha256": "e" * 64,
+    }
+    actual_fingerprint = hashlib.sha256(json.dumps(comparable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    env = {
+        "schema": 1,
+        "comparable": comparable,
+        "fingerprint_sha256": actual_fingerprint,
+        "execution": {"commit": commit, "run_id": 234, "run_attempt": 1, "built_at_utc": "2026-12-10T00:00:00+00:00", "workflow_ref": "owner/repo/.github/workflows/build.yml@refs/heads/main", "workflow_sha": commit},
+    }
+    env_path = root / "environment.json"
+    env_path.write_text(json.dumps(env, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    records = [{"name": path.name, "size": path.stat().st_size, "sha256": digest(path)} for path in sorted(assets.iterdir())]
+    deb_identity = {"package": PACKAGE, "version": version, "architecture": "amd64"}
+    manifest = {
+        "schema": 2,
+        "package": PACKAGE,
+        "version": version,
+        "tag": f"v{version}",
+        "commit": commit,
+        "architecture": deb_identity["architecture"],
+        "assets": records,
+        "environment": env,
+        "environment_record": {"name": "environment.json", "size": env_path.stat().st_size, "sha256": digest(env_path)},
+        "execution": env["execution"],
+    }
+    (root / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    return root
+
+
+class ReleasePipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_changelog_version_uses_native_source_and_stable_semver(self):
+        debian = self.root / "debian"
+        (debian / "source").mkdir(parents=True)
+        (debian / "source/format").write_text("3.0 (native)\n")
+        changelog = debian / "changelog"
+        changelog.write_text(f"{PACKAGE} ({VERSION}) unstable; urgency=medium\n\n  * fixture\n")
+        self.assertEqual(version_from_changelog(changelog), (VERSION, "v" + VERSION))
+        changelog.write_text(f"{PACKAGE} (1:2.3.4-1) unstable; urgency=medium\n")
+        with self.assertRaises(PipelineError):
+            version_from_changelog(changelog)
+
+    def test_non_native_source_format_is_rejected(self):
+        debian = self.root / "debian"
+        (debian / "source").mkdir(parents=True)
+        (debian / "source/format").write_text("3.0 (quilt)\n")
+        changelog = debian / "changelog"
+        changelog.write_text(f"{PACKAGE} ({VERSION}) unstable; urgency=medium\n")
+        with self.assertRaisesRegex(PipelineError, "native"):
+            version_from_changelog(changelog)
+
+    def test_tag_metadata_validates_schema_and_values(self):
+        data = {
+            "schema": 1, "version": VERSION, "commit": COMMIT,
+            "run_id": 123, "run_attempt": 1, "artifact_id": 456,
+            "manifest_sha256": "c" * 64, "deb_sha256": "d" * 64,
+        }
+        message = "Release candidate\n\nPSC-Release-Metadata:\n" + json.dumps(data)
+        self.assertEqual(parse_tag_metadata(message), data)
+        with self.assertRaisesRegex(PipelineError, "exactly one"):
+            parse_tag_metadata(message + "\nPSC-Release-Metadata:\n{}")
+        with self.assertRaisesRegex(PipelineError, "fields differ"):
+            parse_tag_metadata("PSC-Release-Metadata:\n{}")
+
+    def test_tag_metadata_duplicate_keys_invalid_sha_and_command_text_are_data(self):
+        valid = json.dumps({
+            "schema": 1, "version": VERSION, "commit": COMMIT, "run_id": 1,
+            "run_attempt": 1, "artifact_id": 2, "manifest_sha256": "a" * 64,
+            "deb_sha256": "b" * 64,
+        })
+        duplicate = valid[:-1] + ',"schema":1}'
+        with self.assertRaisesRegex(PipelineError, "duplicate"):
+            parse_tag_metadata("PSC-Release-Metadata:\n" + duplicate)
+        invalid = json.loads(valid)
+        invalid["deb_sha256"] = "$(touch /tmp/pwned)"
+        with self.assertRaisesRegex(PipelineError, "SHA-256"):
+            parse_tag_metadata("PSC-Release-Metadata:\n" + json.dumps(invalid))
+        self.assertFalse(Path("/tmp/pwned").exists())
+
+    def test_tag_commit_and_version_must_match_rc_metadata(self):
+        metadata = {
+            "schema": 1, "version": VERSION, "commit": COMMIT,
+            "run_id": 123, "run_attempt": 1, "artifact_id": 456,
+            "manifest_sha256": "c" * 64, "deb_sha256": "d" * 64,
+        }
+        path = self.root / "metadata.json"
+        path.write_text(json.dumps(metadata))
+        self.assertEqual(validate_tag_identity(path, tag=f"v{VERSION}", commit=COMMIT), metadata)
+        with self.assertRaisesRegex(PipelineError, "tag name/target"):
+            validate_tag_identity(path, tag="v9.9.9", commit=COMMIT)
+        with self.assertRaisesRegex(PipelineError, "tag name/target"):
+            validate_tag_identity(path, tag=f"v{VERSION}", commit=COMMIT_B)
+
+    def test_collision_gate_checks_git_tags_and_releases_fail_closed(self):
+        check_collisions(VERSION, mode="pre-tag", git_tags=["refs/tags/v2.3.3"], release_tags=[])
+        with self.assertRaisesRegex(PipelineError, "Git tag version collision"):
+            check_collisions(VERSION, mode="pre-tag", git_tags=["refs/tags/v2.3.4"], release_tags=[])
+        check_collisions(VERSION, mode="tag-build", current_tag=f"v{VERSION}", git_tags=[f"refs/tags/v{VERSION}"], release_tags=[])
+        with self.assertRaisesRegex(PipelineError, "GitHub Release"):
+            check_collisions(VERSION, mode="tag-build", current_tag=f"v{VERSION}", git_tags=[f"refs/tags/v{VERSION}"], release_tags=[f"v{VERSION}"])
+        with self.assertRaises(PipelineError):
+            check_collisions(VERSION, mode="tag-build", current_tag="v2.3.3", git_tags=[], release_tags=[])
+
+    def test_environment_fingerprint_is_normalized_and_excludes_execution_fields(self):
+        packages = {name: f"1.0-{i}" for i, name in enumerate(BUILD_PACKAGES)}
+        env = {"RUNNER_LABEL": "ubuntu-24.04", "ImageOS": "ubuntu24", "ImageVersion": "img-1", "RUNNER_ARCH": "X64", "GITHUB_SHA": COMMIT, "GITHUB_RUN_ID": "10", "GITHUB_RUN_ATTEMPT": "1"}
+        workflow = self.root / "release-build.yml"
+        workflow.write_text("version one\n")
+        first = environment_record(workflow_path=workflow, packages=packages, env=env)
+        env2 = {**env, "GITHUB_RUN_ID": "11", "GITHUB_RUN_ATTEMPT": "2"}
+        second = environment_record(workflow_path=workflow, packages=dict(reversed(list(packages.items()))), env=env2)
+        self.assertEqual(first["fingerprint_sha256"], second["fingerprint_sha256"])
+        self.assertNotEqual(first["execution"]["run_id"], second["execution"]["run_id"])
+        changed = {**packages, "dh-python": "different"}
+        third = environment_record(workflow_path=workflow, packages=changed, env=env)
+        self.assertNotEqual(first["fingerprint_sha256"], third["fingerprint_sha256"])
+        workflow.write_text("version two\n")
+        fourth = environment_record(workflow_path=workflow, packages=packages, env=env)
+        self.assertNotEqual(first["fingerprint_sha256"], fourth["fingerprint_sha256"])
+
+    def test_missing_runner_image_or_dependency_is_rejected(self):
+        packages = {name: "1" for name in BUILD_PACKAGES}
+        env = {"RUNNER_LABEL": "ubuntu-24.04", "ImageOS": "ubuntu24", "RUNNER_ARCH": "X64"}
+        with self.assertRaisesRegex(PipelineError, "image identity"):
+            environment_record(workflow_path=Path(__file__), packages=packages, env=env)
+        with self.assertRaisesRegex(PipelineError, "missing build package"):
+            environment_record(workflow_path=Path(__file__), packages={}, env=env)
+
+    def test_independent_identical_builds_pass_and_dynamic_build_dates_are_reported(self):
+        left = make_bundle(self.root / "left", build_date="2026-12-10 00:00:00 UTC")
+        right = make_bundle(self.root / "right", build_date="2026-12-11 00:00:00 UTC")
+        report = compare_bundles(left, right, output_dir=self.root / "comparison")
+        self.assertEqual(report["decision"], "PASS")
+        self.assertTrue(any(name.endswith(".buildinfo") for name in report["package_metadata_text_diffs"]))
+        self.assertTrue(report["human_review_required"])
+        self.assertTrue((self.root / "comparison/comparison.md").is_file())
+
+    def test_environment_mismatch_is_hold_with_field_diagnostics(self):
+        left = make_bundle(self.root / "left")
+        right = make_bundle(self.root / "right", fingerprint="2" * 64)
+        report = compare_bundles(left, right, output_dir=self.root / "comparison")
+        self.assertEqual(report["decision"], "HOLD")
+        self.assertIn("environment fingerprint mismatch", report["reasons"])
+        self.assertIn("environment_differences", report)
+
+    def test_maintainer_script_diff_is_a_hold_with_unified_diff(self):
+        left = make_bundle(self.root / "left")
+        right = make_bundle(self.root / "right", postinst="#!/bin/sh\necho changed\n")
+        report = compare_bundles(left, right, output_dir=self.root / "comparison")
+        self.assertEqual(report["decision"], "HOLD")
+        diffs = report["package_file_differences"]
+        postinst = next(record for record in diffs if record["path"] == "postinst")
+        self.assertEqual(postinst["kind"], "maintainer-script-or-package-metadata")
+        self.assertIn("echo changed", postinst["unified_diff"])
+
+    def test_deb_payload_diff_is_recorded_without_script_execution(self):
+        left = make_bundle(self.root / "left")
+        right = make_bundle(self.root / "right", payload="changed\n")
+        report = compare_bundles(left, right, output_dir=self.root / "comparison")
+        self.assertEqual(report["decision"], "HOLD")
+        self.assertTrue(any(item["area"] == "data" and item["path"] == "usr/share/fixture" for item in report["package_file_differences"]))
+
+    def test_commit_or_version_mismatch_holds(self):
+        left = make_bundle(self.root / "left")
+        right = make_bundle(self.root / "right", commit=COMMIT_B)
+        self.assertEqual(compare_bundles(left, right, output_dir=self.root / "comparison")["decision"], "HOLD")
+
+    def test_version_package_and_architecture_identity_mismatches_hold(self):
+        left = make_bundle(self.root / "left")
+        right = make_bundle(self.root / "right", version="2.3.5")
+        report = compare_bundles(left, right, output_dir=self.root / "comparison-version")
+        self.assertEqual(report["decision"], "HOLD")
+        right2 = make_bundle(self.root / "right2")
+        manifest_path = right2 / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["package"] = "different-package"
+        manifest["architecture"] = "arm64"
+        manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+        self.assertEqual(compare_bundles(left, right2, output_dir=self.root / "comparison-identity")["decision"], "HOLD")
+
+    def test_build_changes_identity_field_mismatch_is_hold(self):
+        left = make_bundle(self.root / "left")
+        right = make_bundle(self.root / "right")
+        changes = next((right / "assets").glob("*.changes"))
+        changes.write_text(changes.read_text().replace("Distribution: unstable", "Distribution: testing"))
+        manifest_path = right / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        record = next(item for item in manifest["assets"] if item["name"] == changes.name)
+        record["size"], record["sha256"] = changes.stat().st_size, digest(changes)
+        manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+        report = compare_bundles(left, right, output_dir=self.root / "comparison")
+        self.assertEqual(report["decision"], "HOLD")
+        self.assertIn("package metadata identity mismatch", " ".join(report["reasons"]))
+
+    def test_missing_or_tampered_artifact_and_environment_record_hold(self):
+        left = make_bundle(self.root / "left")
+        right = make_bundle(self.root / "right")
+        (right / "assets" / f"{PACKAGE}_{VERSION}.tar.xz").write_bytes(b"tampered")
+        report = compare_bundles(left, right, output_dir=self.root / "comparison")
+        self.assertEqual(report["decision"], "HOLD")
+        (right / "assets" / f"{PACKAGE}_{VERSION}.tar.xz").unlink()
+        self.assertEqual(compare_bundles(left, right, output_dir=self.root / "comparison")["decision"], "HOLD")
+
+    def test_two_build_attestation_contains_both_artifact_ids_and_manifest_hashes(self):
+        first = make_bundle(self.root / "first")
+        second = make_bundle(self.root / "second")
+        report_dir = self.root / "compare"
+        compare_bundles(first, second, output_dir=report_dir)
+        attestation = create_rc_attestation(first, second, report_dir / "comparison.json", first_artifact_id=101, second_artifact_id=102)
+        self.assertEqual(attestation["decision"], "PASS")
+        self.assertEqual([entry["artifact_id"] for entry in attestation["builds"]], [101, 102])
+        manifest = json.loads((first / "manifest.json").read_text())
+        self.assertTrue(manifest["pre_tag_attestation"]["sha256"])
+        self.assertTrue((first / "pretag-comparison.json").is_file())
+
+    def test_attestation_rejects_duplicate_build_ids_or_nonpassing_report(self):
+        first = make_bundle(self.root / "first")
+        second = make_bundle(self.root / "second")
+        report_dir = self.root / "compare"
+        compare_bundles(first, second, output_dir=report_dir)
+        with self.assertRaises(PipelineError):
+            create_rc_attestation(first, second, report_dir / "comparison.json", first_artifact_id=1, second_artifact_id=1)
+        (report_dir / "comparison.json").write_text('{"decision":"HOLD"}')
+        with self.assertRaises(PipelineError):
+            create_rc_attestation(first, second, report_dir / "comparison.json", first_artifact_id=1, second_artifact_id=2)
+
+    def test_verified_candidate_cannot_attach_a_hold_report(self):
+        bundle = make_bundle(self.root / "bundle")
+        comparison = self.root / "comparison.json"
+        comparison.write_text('{"decision":"HOLD"}')
+        with self.assertRaisesRegex(PipelineError, "HOLD"):
+            attach_comparison(bundle, comparison)
+
+    def test_verified_candidate_carries_rc_and_tag_provenance_checksums(self):
+        bundle = make_bundle(self.root / "bundle")
+        comparison = self.root / "comparison.json"
+        comparison.write_text('{"decision":"PASS"}')
+        provenance = self.root / "rc-provenance.json"
+        provenance.write_text('{"artifact_id":456}')
+        metadata = self.root / "tag-metadata.json"
+        metadata.write_text('{"run_id":123}')
+        attach_comparison(bundle, comparison, rc_provenance=provenance, tag_metadata=metadata)
+        manifest = json.loads((bundle / "manifest.json").read_text())
+        for key in ("post_tag_comparison", "rc_provenance", "tag_metadata"):
+            item = manifest[key]
+            self.assertEqual(item["size"], (bundle / item["name"]).stat().st_size)
+            self.assertEqual(item["sha256"], digest(bundle / item["name"]))
+
+    def test_zip_extraction_rejects_path_traversal(self):
+        archive_path = self.root / "bad.zip"
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            archive.writestr("../escape", "bad")
+        with self.assertRaisesRegex(PipelineError, "unsafe path"):
+            extract_zip_safely(archive_path, self.root / "extract")
+
+    def test_expired_artifact_api_response_stops_before_download(self):
+        with patch("release_pipeline._gh_json", return_value={"id": 7, "expired": True}):
+            with self.assertRaisesRegex(PipelineError, "expired"):
+                _download_artifact("owner/repo", 7, self.root / "bundle")
+
+    def test_rc_run_attempt_repo_and_workflow_provenance_are_required(self):
+        metadata = {
+            "schema": 1, "version": VERSION, "commit": COMMIT, "run_id": 123,
+            "run_attempt": 2, "artifact_id": 456, "manifest_sha256": "c" * 64,
+            "deb_sha256": "d" * 64,
+        }
+        metadata_path = self.root / "tag-metadata.json"
+        metadata_path.write_text(json.dumps(metadata))
+        run = {"id": 123, "run_attempt": 1, "status": "completed", "conclusion": "success", "event": "workflow_dispatch", "head_sha": COMMIT, "repository": {"full_name": "owner/repo"}, "workflow_id": 44, "path": ".github/workflows/build-rc.yml"}
+        with patch("release_pipeline._gh_json", return_value=run):
+            with self.assertRaisesRegex(PipelineError, "run/attempt"):
+                verify_and_fetch_rc(metadata_path, "owner/repo", self.root / "accepted")
+
+        run["run_attempt"] = 2
+        run["repository"] = {"full_name": "attacker/repo"}
+        with patch("release_pipeline._gh_json", return_value=run):
+            with self.assertRaisesRegex(PipelineError, "different repository"):
+                verify_and_fetch_rc(metadata_path, "owner/repo", self.root / "accepted")
+
+        run["repository"] = {"full_name": "owner/repo"}
+        workflow = {"id": 44, "path": ".github/workflows/not-rc.yml"}
+        with patch("release_pipeline._gh_json", side_effect=[run, workflow]):
+            with self.assertRaisesRegex(PipelineError, "RC workflow"):
+                verify_and_fetch_rc(metadata_path, "owner/repo", self.root / "accepted")
+
+    def test_rc_artifact_must_be_the_exact_nonexpired_artifact_from_selected_run(self):
+        metadata = {
+            "schema": 1, "version": VERSION, "commit": COMMIT, "run_id": 123,
+            "run_attempt": 1, "artifact_id": 456, "manifest_sha256": "c" * 64,
+            "deb_sha256": "d" * 64,
+        }
+        metadata_path = self.root / "tag-metadata.json"
+        metadata_path.write_text(json.dumps(metadata))
+        run = {"id": 123, "run_attempt": 1, "status": "completed", "conclusion": "success", "event": "workflow_dispatch", "head_sha": COMMIT, "repository": {"full_name": "owner/repo"}, "workflow_id": 44, "path": ".github/workflows/build-rc.yml"}
+        workflow = {"id": 44, "path": ".github/workflows/build-rc.yml"}
+        expired = {"id": 456, "expired": True}
+        with patch("release_pipeline._gh_json", side_effect=[run, workflow, expired]):
+            with self.assertRaisesRegex(PipelineError, "expired"):
+                verify_and_fetch_rc(metadata_path, "owner/repo", self.root / "accepted")
+
+    def test_artifact_download_checks_api_size_and_extracts_by_exact_id(self):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("manifest.json", "{}")
+        payload = buffer.getvalue()
+        api_record = {"id": 7, "name": "exact-rc", "expired": False, "size_in_bytes": len(payload)}
+        completed = subprocess.CompletedProcess(["gh", "api"], 0, stdout=payload, stderr=b"")
+        with patch("release_pipeline._gh_json", return_value=api_record), patch("release_pipeline.subprocess.run", return_value=completed) as run:
+            record = _download_artifact("owner/repo", 7, self.root / "bundle")
+        self.assertEqual((self.root / "bundle/manifest.json").read_text(), "{}")
+        self.assertEqual(record["downloaded_archive_size"], len(payload))
+        self.assertEqual(record["downloaded_archive_sha256"], hashlib.sha256(payload).hexdigest())
+        self.assertEqual(run.call_args.args[0], ["gh", "api", "repos/owner/repo/actions/artifacts/7/zip"])
+        mismatched = {**api_record, "size_in_bytes": len(payload) + 1}
+        with patch("release_pipeline._gh_json", return_value=mismatched), patch("release_pipeline.subprocess.run", return_value=completed):
+            with self.assertRaisesRegex(PipelineError, "archive size differs"):
+                _download_artifact("owner/repo", 7, self.root / "other")
+
+
+if __name__ == "__main__":
+    unittest.main()
