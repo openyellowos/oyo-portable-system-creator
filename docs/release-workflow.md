@@ -302,7 +302,7 @@ GH_TOKEN=<token> /usr/bin/python3 scripts/verify_release_safety.py \
   --repository openyellowos/oyo-portable-system-creator \
   --tag "v<version>" \
   --expected-tag-object "<annotated_tag_object from tag-identity.json>" \
-  --expected-commit "<tag_target_commit from tag-identity.json>"
+  --expected-commit "<tag_commit in tag-identity.json; tag_target_commit in the manifest>"
 ```
 
 The script reads the live ref from the GitHub API and requires both the
@@ -313,6 +313,10 @@ unverifiable response is HOLD: do not publish, and re-run the check immediately
 before publication. A tag object that differs from `annotated_tag_object` means
 the annotation was replaced after the comparison, even if the peeled commit is
 unchanged; that is HOLD, not a publication.
+
+`tag-identity.json` stores the target commit as `tag_commit`; the verified
+candidate manifest exposes the same value as `tag_target_commit` and also keeps
+the original record under `tag_identity`. Both refer to the same commit SHA.
 
 GitHub does not offer an atomic “publish only if this tag still points to SHA X”
 operation. Manual publication, Ruleset state, and privileged administrators
