@@ -1,6 +1,6 @@
 # oyo-portable-system-creator 実装タスク分解書 v1
 
-> 現行実装のパーティション構成は BIOS Boot Partition + ESP + /boot + root の4パーティションです。以下の初期設計にある2パーティション記述は履歴であり、現行仕様は README と実機受入試験手順を優先します。
+> 本書はv1開発時の実装タスク分解書（**履歴資料**）です。現行仕様の正本は [`docs/specification.md`](../docs/specification.md) です。矛盾する場合は正本を優先し、本書の記載を現行の要求として扱わないでください。初期設計の2パーティション記述は履歴であり、現行は4パーティション（BIOS Boot Partition + ESP + /boot + root）です。
 
 ## 0. 文書の位置づけ
 
