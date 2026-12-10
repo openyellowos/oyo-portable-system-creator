@@ -94,6 +94,13 @@ jobs:
           /usr/bin/python3 scripts/release_pipeline.py version --changelog debian/changelog --output "$RUNNER_TEMP/version.json"
           version="$(jq -r '.version' "$RUNNER_TEMP/version.json")"
           tag="$(jq -r '.tag' "$RUNNER_TEMP/version.json")"
+          /usr/bin/python3 scripts/release_pipeline.py changelog-date \
+            --changelog debian/changelog --output "$RUNNER_TEMP/changelog-date.json"
+          source_date_epoch="$(jq -r '.timestamp' "$RUNNER_TEMP/changelog-date.json")"
+          changelog_date="$(jq -r '.date' "$RUNNER_TEMP/changelog-date.json")"
+          echo "SOURCE_DATE_EPOCH=$source_date_epoch" >> "$GITHUB_ENV"
+          echo "PSC_CHANGELOG_DATE=$changelog_date" >> "$GITHUB_ENV"
+          echo "SOURCE_DATE_EPOCH=$source_date_epoch from debian/changelog ($changelog_date)"
           if [[ "$BUILD_MODE" == "tag" && "$tag" != "$EXPECTED_TAG" ]]; then
             echo "Tag/changelog version mismatch; HOLD" >&2
             exit 1

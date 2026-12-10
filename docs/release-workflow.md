@@ -39,6 +39,40 @@ attempt, and UTC build time. The normalized comparable subset is JSON-serialized
 with sorted keys and hashed into `fingerprint_sha256`; execution IDs and time are
 excluded from the fingerprint.
 
+The fingerprint covers only fields the build must share: `runner_label`,
+`runner_image_os`, `runner_image_version`, `/etc/os-release`, architecture, the
+build dependency versions, the common workflow SHA-256, and the workflow source
+SHA. `kernel_release` is recorded under `diagnostics` instead of the comparable
+subset, because GitHub may place two `ubuntu-24.04` jobs on Azure or AWS hosts
+with different kernels while the packaged bytes stay identical. A missing kernel
+record is HOLD; a kernel difference is reported in
+`environment_diagnostics_differences` and in `comparison.md`, and is not itself
+an approval. If the `.deb` or a required source artifact differs, the run is
+HOLD regardless of the kernel value.
+
+## Changelog date and SOURCE_DATE_EPOCH
+
+`dpkg-buildpackage` sets `SOURCE_DATE_EPOCH` from the first `debian/changelog`
+entry when the variable is not already set. `dpkg-deb` and `dpkg-source` use that
+value as an mtime ceiling: an mtime newer than it is clamped down, an older one
+is kept. A changelog date in the future therefore disables the clamping that
+makes two clean builds identical, and each build keeps its own execution time in
+the `.deb` and the native source tarball.
+
+The shared build now validates the changelog date before building and fails with
+HOLD when the timestamp is missing, malformed, non-positive, or in the future.
+It then exports `SOURCE_DATE_EPOCH` from that validated changelog timestamp for
+the remaining steps. `environment.json` records the value and its source
+(`debian/changelog`) under `build`; a missing or unexpected value is HOLD.
+Never set a release changelog date ahead of the actual build time.
+
+This was observed on the v1.0.1 RC run
+[`48576903688`](https://github.com/openyellowos/oyo-portable-system-creator/actions/runs/48576903688):
+the entry was dated `00:20:00 +0900` while both builds ran at `00:11` JST, so the
+ceiling was in the future, file mtimes were retained, and the two `.deb`/`.tar.xz`
+archives differed by timestamps alone (payload and maintainer scripts were
+identical). The run stayed HOLD.
+
 The execution record is written under `$RUNNER_TEMP`, outside the source tree,
 and copied into the bundle only after `dpkg-buildpackage` completes. This keeps
 per-run timestamps and IDs out of the native source archive. The shared workflow

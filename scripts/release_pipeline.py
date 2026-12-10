@@ -15,8 +15,10 @@ import subprocess
 import sys
 import stat
 import tempfile
+import time
 import zipfile
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -77,6 +79,56 @@ def version_from_changelog(path: Path) -> tuple[str, str]:
     if parsed != {"source": PACKAGE, "version": version, "distribution": _distribution}:
         raise PipelineError("dpkg-parsechangelog identity differs from validated changelog entry")
     return version, tag
+
+
+def changelog_build_date(path: Path, *, now: int | None = None) -> dict[str, Any]:
+    """Return the changelog date that dpkg turns into SOURCE_DATE_EPOCH.
+
+    A future date would make the clamping ceiling useless: mtimes of the actual build stay
+    below it and are therefore kept, so two clean builds differ by their execution time.
+    """
+    try:
+        date_result = subprocess.run(
+            ["dpkg-parsechangelog", "-l", str(path), "-SDate"], check=True, capture_output=True, text=True
+        )
+        stamp_result = subprocess.run(
+            ["dpkg-parsechangelog", "-l", str(path), "-STimestamp"], check=True, capture_output=True, text=True
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise PipelineError("cannot read the changelog date/timestamp; HOLD") from exc
+    date_text = date_result.stdout.strip()
+    stamp_text = stamp_result.stdout.strip()
+    if not date_text or not re.fullmatch(r"[0-9]+", stamp_text):
+        raise PipelineError("changelog date or timestamp is missing or malformed; HOLD")
+    timestamp = int(stamp_text)
+    if timestamp <= 0:
+        raise PipelineError("changelog timestamp is not a positive value; HOLD")
+    current = int(time.time()) if now is None else int(now)
+    if timestamp > current:
+        raise PipelineError(
+            f"changelog date {date_text!r} is {timestamp - current}s in the future; "
+            "SOURCE_DATE_EPOCH clamping would not normalise build mtimes; HOLD"
+        )
+    return {
+        "schema": 1,
+        "date": date_text,
+        "timestamp": timestamp,
+        "checked_at": current,
+        "source": "debian/changelog",
+    }
+
+
+def _parse_changelog_date(value: object) -> int:
+    """Return the epoch of a recorded RFC 2822 changelog date; reject missing/ambiguous values."""
+    if not isinstance(value, str) or not value.strip():
+        raise PipelineError("changelog date is missing from the build record; HOLD")
+    try:
+        parsed = parsedate_to_datetime(value.strip())
+    except (TypeError, ValueError) as exc:
+        raise PipelineError("changelog date is not a valid RFC 2822 date; HOLD") from exc
+    if parsed is None or parsed.tzinfo is None:
+        raise PipelineError("changelog date has no usable timezone; HOLD")
+    return int(parsed.timestamp())
 
 
 def parse_tag_metadata(message: str) -> dict[str, Any]:
@@ -144,7 +196,6 @@ def environment_record(*, workflow_path: Path, packages: dict[str, str], env: di
         "runner_image_version": env.get("ImageVersion", ""),
         "os_release": os_release,
         "architecture": env.get("RUNNER_ARCH", ""),
-        "kernel_release": platform.release(),
         "packages": dict(sorted(packages.items())),
         "common_workflow_sha256": workflow_sha,
         "workflow_source_sha": env.get("GITHUB_WORKFLOW_SHA", ""),
@@ -157,11 +208,21 @@ def environment_record(*, workflow_path: Path, packages: dict[str, str], env: di
     source_commit = env.get("RELEASE_COMMIT", env.get("GITHUB_SHA", ""))
     if comparable["workflow_source_sha"] != source_commit:
         raise PipelineError("executing workflow source differs from checked-out source commit; HOLD")
+    source_date_epoch = env.get("SOURCE_DATE_EPOCH", "")
+    if not source_date_epoch.isdigit() or int(source_date_epoch) <= 0:
+        raise PipelineError("SOURCE_DATE_EPOCH is missing or invalid; HOLD")
     encoded = json.dumps(comparable, sort_keys=True, separators=(",", ":")).encode()
     return {
         "schema": 1,
         "comparable": comparable,
         "fingerprint_sha256": hashlib.sha256(encoded).hexdigest(),
+        # Diagnostics are recorded, not compared: the hosted runner may be an Azure or AWS host.
+        "diagnostics": {"kernel_release": platform.release()},
+        "build": {
+            "source_date_epoch": int(source_date_epoch),
+            "source_date_epoch_source": "debian/changelog",
+            "changelog_date": env.get("PSC_CHANGELOG_DATE", ""),
+        },
         "execution": {
             "commit": env.get("RELEASE_COMMIT", env.get("GITHUB_SHA", "")),
             "run_id": int(env.get("GITHUB_RUN_ID", "0")),
@@ -178,7 +239,7 @@ def validate_environment_record(record: dict[str, Any]) -> None:
     execution = record.get("execution")
     if record.get("schema") != 1 or not isinstance(comparable, dict) or not isinstance(execution, dict):
         raise PipelineError("environment record schema/comparable/execution data is missing")
-    required_comparable = {"runner_label", "runner_image_os", "runner_image_version", "os_release", "architecture", "kernel_release", "packages", "common_workflow_sha256", "workflow_source_sha"}
+    required_comparable = {"runner_label", "runner_image_os", "runner_image_version", "os_release", "architecture", "packages", "common_workflow_sha256", "workflow_source_sha"}
     if not required_comparable.issubset(comparable):
         raise PipelineError("environment comparable fields are incomplete")
     if comparable.get("runner_label") != "ubuntu-24.04" or comparable.get("runner_image_os") != "ubuntu24" or not comparable.get("runner_image_version"):
@@ -191,6 +252,16 @@ def validate_environment_record(record: dict[str, Any]) -> None:
         raise PipelineError("one or more actual build dependency versions are missing")
     if not isinstance(comparable.get("architecture"), str) or not comparable["architecture"]:
         raise PipelineError("runner architecture is missing")
+    diagnostics = record.get("diagnostics")
+    if not isinstance(diagnostics, dict) or not isinstance(diagnostics.get("kernel_release"), str) or not diagnostics["kernel_release"].strip():
+        raise PipelineError("diagnostic kernel release is missing; HOLD")
+    build = record.get("build")
+    if not isinstance(build, dict) or type(build.get("source_date_epoch")) is not int or build["source_date_epoch"] <= 0:
+        raise PipelineError("SOURCE_DATE_EPOCH is missing from the build record; HOLD")
+    if build.get("source_date_epoch_source") != "debian/changelog":
+        raise PipelineError("SOURCE_DATE_EPOCH source is missing or unexpected; HOLD")
+    if _parse_changelog_date(build.get("changelog_date")) != build["source_date_epoch"]:
+        raise PipelineError("recorded changelog date and SOURCE_DATE_EPOCH are inconsistent; HOLD")
     if not SHA_RE.fullmatch(str(comparable.get("common_workflow_sha256", ""))):
         raise PipelineError("common workflow source fingerprint is missing or invalid")
     workflow_source_sha = comparable.get("workflow_source_sha")
@@ -368,6 +439,25 @@ def compare_bundles(left_dir: Path, right_dir: Path, *, output_dir: Path, tag_id
             key: {"left": left_compare.get(key), "right": right_compare.get(key)}
             for key in env_keys if left_compare.get(key) != right_compare.get(key)
         }
+        left_diag = le.get("diagnostics") if isinstance(le.get("diagnostics"), dict) else {}
+        right_diag = re_.get("diagnostics") if isinstance(re_.get("diagnostics"), dict) else {}
+        diagnostic_keys = sorted(set(left_diag) | set(right_diag))
+        report["environment_diagnostics_differences"] = {
+            key: {"left": left_diag.get(key), "right": right_diag.get(key)}
+            for key in diagnostic_keys if left_diag.get(key) != right_diag.get(key)
+        }
+        left_build = le.get("build") if isinstance(le.get("build"), dict) else {}
+        right_build = re_.get("build") if isinstance(re_.get("build"), dict) else {}
+        left_epoch, right_epoch = left_build.get("source_date_epoch"), right_build.get("source_date_epoch")
+        report["source_date_epoch"] = {
+            "left": left_epoch,
+            "right": right_epoch,
+            "equal": left_epoch == right_epoch,
+            "source": {"left": left_build.get("source_date_epoch_source"), "right": right_build.get("source_date_epoch_source")},
+            "changelog_date": {"left": left_build.get("changelog_date"), "right": right_build.get("changelog_date")},
+        }
+        if left_epoch != right_epoch:
+            reasons.append("SOURCE_DATE_EPOCH mismatch between the two builds")
         report["assets"] = {}
         review_required: list[str] = []
         if set(la) != set(ra):
@@ -427,6 +517,20 @@ def compare_bundles(left_dir: Path, right_dir: Path, *, output_dir: Path, tag_id
     (output_dir / "comparison.json").write_text(json.dumps(report, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     lines = [f"# Release comparison: {report['decision']}", "", "## HOLD reasons"]
     lines.extend([f"- {reason}" for reason in reasons] or ["- None"])
+    diagnostics = report.get("environment_diagnostics_differences") or {}
+    if diagnostics:
+        lines += ["", "## Environment diagnostics (recorded, not compared)"]
+        for key, values in diagnostics.items():
+            lines.append(f"- {key}: left={values.get('left')!r} right={values.get('right')!r}")
+    epoch = report.get("source_date_epoch")
+    if isinstance(epoch, dict):
+        lines += [
+            "",
+            "## SOURCE_DATE_EPOCH",
+            "",
+            f"- left: `{epoch.get('left')}`; right: `{epoch.get('right')}`; equal: {epoch.get('equal')}",
+            f"- source: `{(epoch.get('source') or {}).get('left')}` / `{(epoch.get('source') or {}).get('right')}`",
+        ]
     if "tag_identity" in report:
         identity = report["tag_identity"]
         lines += [
@@ -946,6 +1050,9 @@ def main() -> int:
     version = sub.add_parser("version")
     version.add_argument("--changelog", type=Path, required=True)
     version.add_argument("--output", type=Path)
+    changelog_date = sub.add_parser("changelog-date")
+    changelog_date.add_argument("--changelog", type=Path, required=True)
+    changelog_date.add_argument("--output", type=Path, required=True)
     metadata = sub.add_parser("tag-metadata")
     metadata.add_argument("--message-file", type=Path, required=True)
     metadata.add_argument("--output", type=Path, required=True)
@@ -1035,6 +1142,12 @@ def main() -> int:
             if args.output:
                 args.output.parent.mkdir(parents=True, exist_ok=True)
                 args.output.write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
+            return 0
+        if args.command == "changelog-date":
+            record = changelog_build_date(args.changelog)
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+            print(json.dumps({"date": record["date"], "timestamp": record["timestamp"]}, sort_keys=True))
             return 0
         if args.command == "tag-metadata":
             try:
