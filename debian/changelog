@@ -10,7 +10,7 @@ oyo-portable-system-creator (1.0.1) unstable; urgency=medium
   * 正式タグビルドで受入済みRCと成果物・環境を照合し、不一致・取得不能・
     検証不能時は公開をHOLDするリリース手順を整備した（#47）。
 
- -- toshio <solution92001@gmail.com>  Fri, 11 Dec 2026 00:20:00 +0900
+ -- toshio <solution92001@gmail.com>  Fri, 11 Dec 2026 07:45:00 +0900
 
 oyo-portable-system-creator (1.0.0) unstable; urgency=medium
 

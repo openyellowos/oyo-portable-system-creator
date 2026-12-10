@@ -225,6 +225,20 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("Only unverified tag build and diagnostic artifacts may exist", RELEASE)
         self.assertNotIn("Only unverified build artifacts and diagnostics exist", RC)
 
+    def test_build_validates_the_changelog_date_and_exports_source_date_epoch(self):
+        self.assertIn("scripts/release_pipeline.py changelog-date", COMMON)
+        self.assertIn('echo "SOURCE_DATE_EPOCH=$source_date_epoch" >> "$GITHUB_ENV"', COMMON)
+        self.assertIn('echo "PSC_CHANGELOG_DATE=$changelog_date" >> "$GITHUB_ENV"', COMMON)
+        date_step = COMMON.index("scripts/release_pipeline.py changelog-date")
+        build_step = COMMON.index("dpkg-buildpackage -us -uc")
+        self.assertLess(date_step, build_step)
+        docs = (ROOT / "docs" / "release-workflow.md").read_text(encoding="utf-8")
+        self.assertIn("SOURCE_DATE_EPOCH", docs)
+        self.assertIn("in the future", docs)
+        self.assertIn("kernel_release", docs)
+        self.assertIn("environment_diagnostics_differences", docs)
+        self.assertIn("HOLD regardless of the kernel value", docs)
+
 
 if __name__ == "__main__":
     unittest.main()
