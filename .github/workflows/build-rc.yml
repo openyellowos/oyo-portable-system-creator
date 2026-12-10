@@ -214,7 +214,7 @@ jobs:
               echo "Accepted .deb SHA-256: \`$(jq -r '.assets[] | select(.name | endswith(".deb")) | .sha256' accepted-rc/manifest.json)\`"
               echo "Use the exact accepted artifact ID, manifest SHA-256 and deb SHA-256 in the annotated tag metadata after hardware acceptance and explicit approval."
             else
-              echo "Status: HOLD. Only unverified build artifacts and diagnostics exist. Do not create a release tag."
+              echo "Status: HOLD. Do not create a release tag. An rc-accepted-named artifact is a label only: it is usable only if this run succeeded and final-decision.json records PASS with matching artifact ID, evidence, administrator check, and product-owner approval."
               echo "Build artifacts: \`$BUILD_A_ARTIFACT_ID\`, \`$BUILD_B_ARTIFACT_ID\`; comparison artifact: \`rc-comparison-${{ github.run_id }}-${{ github.run_attempt }}\`."
               echo "HOLD reasons from the final decision record:"
               if [[ -f comparison/final-decision.json ]]; then

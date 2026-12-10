@@ -204,10 +204,26 @@ class ReleaseWorkflowTests(unittest.TestCase):
         docs = (ROOT / "docs" / "release-workflow.md").read_text(encoding="utf-8")
         self.assertIn("annotated_tag_object", docs)
         self.assertIn("tag_target_commit", docs)
-        self.assertIn('git rev-parse "refs/tags/v<version>^{commit}"', docs)
+        self.assertIn("scripts/verify_release_safety.py", docs)
+        self.assertIn("--expected-tag-object", docs)
+        self.assertIn("not authoritative for what", docs)
+        self.assertIn("artifact name is a label, not a verdict", docs)
         self.assertIn("final-decision.json", docs)
         self.assertIn("artifact service is unavailable", docs)
         self.assertIn("head_sha", docs)
+
+    def test_hold_keeps_diagnostics_and_does_not_claim_verified_names_are_absent(self):
+        # finalize exits non-zero on HOLD, so the following steps must still be unconditional.
+        self.assertIn(
+            "- name: Upload comparison, final decision, and diagnostic report\n        if: always()", RELEASE
+        )
+        self.assertIn(
+            "- name: Upload comparison, final decision, and HOLD diagnostics\n        if: always()", RC
+        )
+        self.assertIn("A verified-release-candidate-named artifact is a label only", RELEASE)
+        self.assertIn("An rc-accepted-named artifact is a label only", RC)
+        self.assertNotIn("Only unverified tag build and diagnostic artifacts may exist", RELEASE)
+        self.assertNotIn("Only unverified build artifacts and diagnostics exist", RC)
 
 
 if __name__ == "__main__":

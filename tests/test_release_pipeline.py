@@ -583,6 +583,43 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertFalse(duplicate["ready"])
         self.assertTrue(any("not distinct" in reason for reason in duplicate["reasons"]))
 
+    def test_finalize_cli_exits_zero_only_for_pass_and_always_writes_the_record(self):
+        script = Path(__file__).resolve().parents[1] / "scripts" / "release_pipeline.py"
+        comparison = self.root / "cli-comparison"
+        comparison.mkdir()
+        (comparison / "comparison.json").write_text('{"schema":1,"decision":"PASS","reasons":[]}')
+        evidence = self.root / "cli-evidence.json"
+        evidence.write_text("{}\n")
+        identity = write_tag_identity(
+            tag=f"v{VERSION}", tag_object="f" * 40, commit=COMMIT, output=self.root / "cli-identity.json"
+        )
+        common = ["--comparison", str(comparison / "comparison.json"), "--evidence", f"manifest={evidence}"]
+        passing = subprocess.run(
+            [
+                sys.executable, str(script), "finalize", "--output", str(self.root / "cli-pass"),
+                *common, "--require", "compare=success", "--final-artifact-id", "55",
+                "--tag-identity", str(self.root / "cli-identity.json"),
+                "--expected-tag-object", identity["annotated_tag_object"],
+            ],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(passing.returncode, 0, passing.stderr)
+        self.assertEqual(json.loads((self.root / "cli-pass/final-decision.json").read_text())["decision"], "PASS")
+        holding = subprocess.run(
+            [
+                sys.executable, str(script), "finalize", "--output", str(self.root / "cli-hold"),
+                *common, "--require", "compare=success",
+                "--require", "verified_candidate_upload=failure", "--final-artifact-id", "55",
+            ],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(holding.returncode, 1, holding.stderr)
+        written = json.loads((self.root / "cli-hold/final-decision.json").read_text())
+        self.assertEqual(written["decision"], "HOLD")
+        # The comparison verdict and the diagnostic record survive the non-zero exit.
+        self.assertEqual(written["comparison_decision"], "PASS")
+        self.assertIn("Final release decision: HOLD", (self.root / "cli-hold/final-decision.md").read_text())
+
     def test_zip_extraction_rejects_path_traversal(self):
         archive_path = self.root / "bad.zip"
         with zipfile.ZipFile(archive_path, "w") as archive:

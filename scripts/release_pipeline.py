@@ -1086,7 +1086,9 @@ def main() -> int:
                 expected_tag_object=args.expected_tag_object,
             )
             print(json.dumps({"decision": record["decision"], "reasons": record["reasons"]}, sort_keys=True))
-            return 0
+            # The record is always written first; the exit code then makes a HOLD visible to the
+            # workflow. Steps that must still run use `if: always()`.
+            return 0 if record["decision"] == "PASS" else 1
         if args.command == "attest":
             create_rc_attestation(args.bundle, args.second, args.comparison, first_artifact_id=args.first_artifact_id, second_artifact_id=args.second_artifact_id)
             return 0

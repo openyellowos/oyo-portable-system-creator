@@ -194,8 +194,19 @@ On PASS, the workflow creates a separately named
 `verified-release-candidate-*` Actions artifact containing the tag-built
 candidate, manifest, tag identity, and post-tag comparison. It does **not**
 create a GitHub Release or publish anything. On mismatch or verification
-failure, it uploads a `release-comparison-*` diagnostic artifact and leaves only
-clearly named unverified candidates; it never uploads a verified candidate.
+failure, it uploads a `release-comparison-*` diagnostic artifact and does not
+attempt the verified upload.
+
+The artifact name is a label, not a verdict. The verified upload is attempted
+only after a PASS comparison and a successful final live-ref check, but a later
+step can still fail (for example a diagnostic upload), so an artifact whose name
+begins with `verified-release-candidate-` may exist after a HOLD run. Use such an
+artifact only when all of the following hold: the workflow run succeeded,
+`final-decision.json` records PASS, the artifact ID matches the recorded ID, the
+required evidence is present and its hashes match, the administrator check
+passed, and the product owner approved publication. A `verified-*` or
+`rc-accepted-*` name on its own authorises nothing, and this process adds no
+automatic deletion or extra artifact-management feature.
 
 ## Comparison verdict and final pipeline decision
 
@@ -282,18 +293,25 @@ cross-run RC and its two build artifacts by ID; build jobs do not receive that
 permission. The administrator must also obtain explicit product-owner approval
 to publish. If any check or approval is unavailable, do not publish.
 
-Immediately before publication, also compare both recorded SHAs against the live
-tag, and require all four values to agree:
+Immediately before publication, verify the live GitHub ref with
+`scripts/verify_release_safety.py`, using the two SHAs recorded in the verified
+candidate (`tag-identity.json`, also printed in the workflow summary):
 
 ```bash
-git rev-parse "refs/tags/v<version>"            # must equal annotated_tag_object in the manifest
-git rev-parse "refs/tags/v<version>^{commit}"   # must equal tag_target_commit in the manifest
+GH_TOKEN=<token> /usr/bin/python3 scripts/verify_release_safety.py \
+  --repository openyellowos/oyo-portable-system-creator \
+  --tag "v<version>" \
+  --expected-tag-object "<annotated_tag_object from tag-identity.json>" \
+  --expected-commit "<tag_target_commit from tag-identity.json>"
 ```
 
-The same two values are printed in the workflow summary and stored in
-`tag-identity.json` inside both the verified candidate and the comparison
-artifact. A tag object that differs from `annotated_tag_object` means the
-annotation was replaced after the comparison, even if the peeled commit is
+The script reads the live ref from the GitHub API and requires both the
+annotated tag object SHA and the peeled target commit SHA to match. A local
+`git rev-parse` reads only the local clone and is not authoritative for what
+GitHub currently serves. An API error, a missing ref, a lightweight tag, or an
+unverifiable response is HOLD: do not publish, and re-run the check immediately
+before publication. A tag object that differs from `annotated_tag_object` means
+the annotation was replaced after the comparison, even if the peeled commit is
 unchanged; that is HOLD, not a publication.
 
 GitHub does not offer an atomic “publish only if this tag still points to SHA X”

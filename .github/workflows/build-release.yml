@@ -233,7 +233,7 @@ jobs:
               echo "Before publication, an independent human must review any listed \`.changes\`/\`.buildinfo\` byte differences and the full comparison evidence."
               echo "No GitHub Release was created, changed, or published. An administrator must inspect the exact tag ref, Active Ruleset and comparison report, then obtain explicit product-owner publication approval."
             else
-              echo "Status: HOLD. Do not publish. Only unverified tag build and diagnostic artifacts may exist."
+              echo "Status: HOLD. Do not publish. A verified-release-candidate-named artifact is a label only: it is usable only if this run succeeded and final-decision.json records PASS with matching artifact ID, evidence, administrator check, and product-owner approval."
               echo "The comparison report records required hash, environment, package-file, maintainer-script, and metadata differences where available."
               echo "HOLD reasons from the final decision record:"
               if [[ -f comparison/final-decision.json ]]; then
