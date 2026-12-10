@@ -63,7 +63,7 @@ def make_deb(path, *, postinst="#!/bin/sh\nexit 0\n", payload="expected\n"):
     subprocess.run(["dpkg-deb", "--build", str(root), str(path)], check=True, capture_output=True)
 
 
-def make_bundle(root: Path, *, postinst="#!/bin/sh\nexit 0\n", payload="expected\n", build_date="2026-12-10 00:00:00 UTC", fingerprint="1" * 64, commit=COMMIT, version=VERSION, kernel="6.8.0-test"):
+def make_bundle(root: Path, *, postinst="#!/bin/sh\nexit 0\n", payload="expected\n", build_date="2026-12-10 00:00:00 UTC", fingerprint="1" * 64, commit=COMMIT, version=VERSION, kernel="6.8.0-test", sde=1796942700, changelog_date="Fri, 11 Dec 2026 07:45:00 +0900", sde_source="debian/changelog"):
     root.mkdir(parents=True, exist_ok=True)
     assets = root / "assets"
     assets.mkdir()
@@ -98,9 +98,9 @@ def make_bundle(root: Path, *, postinst="#!/bin/sh\nexit 0\n", payload="expected
         "fingerprint_sha256": actual_fingerprint,
         "diagnostics": {"kernel_release": kernel},
         "build": {
-            "source_date_epoch": 1796916000,
-            "source_date_epoch_source": "debian/changelog",
-            "changelog_date": "Fri, 11 Dec 2026 07:45:00 +0900",
+            "source_date_epoch": sde,
+            "source_date_epoch_source": sde_source,
+            "changelog_date": changelog_date,
         },
         "execution": {"commit": commit, "run_id": 234, "run_attempt": 1, "built_at_utc": "2026-12-10T00:00:00+00:00", "workflow_ref": "owner/repo/.github/workflows/build.yml@refs/heads/main", "workflow_sha": commit},
     }
@@ -161,7 +161,8 @@ class ReleasePipelineTests(unittest.TestCase):
             f"{PACKAGE} ({VERSION}) unstable; urgency=medium\n\n  * fixture\n\n"
             " -- t <t@example.invalid>  Fri, 11 Dec 2026 07:45:00 +0900\n"
         )
-        record = changelog_build_date(changelog)
+        # Fixed upper bound: the test must not depend on the wall clock.
+        record = changelog_build_date(changelog, now=4102444800)
         self.assertGreater(record["timestamp"], 0)
         self.assertEqual(record["source"], "debian/changelog")
         self.assertEqual(record["date"], "Fri, 11 Dec 2026 07:45:00 +0900")
@@ -308,6 +309,38 @@ class ReleasePipelineTests(unittest.TestCase):
         record["build"].pop("source_date_epoch")
         with self.assertRaisesRegex(PipelineError, "SOURCE_DATE_EPOCH"):
             validate_environment_record(record)
+
+    def test_source_date_epoch_must_match_between_the_two_builds(self):
+        left = make_bundle(self.root / "left")
+        same = make_bundle(self.root / "right")
+        passing = compare_bundles(left, same, output_dir=self.root / "comparison-pass")
+        self.assertEqual(passing["decision"], "PASS")
+        self.assertTrue(passing["source_date_epoch"]["equal"])
+        self.assertEqual(passing["source_date_epoch"]["left"], 1796942700)
+        self.assertEqual(passing["source_date_epoch"]["source"]["left"], "debian/changelog")
+        self.assertIn("SOURCE_DATE_EPOCH", (self.root / "comparison-pass/comparison.md").read_text(encoding="utf-8"))
+        other = make_bundle(
+            self.root / "right-other", sde=1796942701, changelog_date="Fri, 11 Dec 2026 07:45:01 +0900"
+        )
+        report = compare_bundles(left, other, output_dir=self.root / "comparison-hold")
+        self.assertEqual(report["decision"], "HOLD")
+        self.assertIn("SOURCE_DATE_EPOCH mismatch", " ".join(report["reasons"]))
+        self.assertFalse(report["source_date_epoch"]["equal"])
+
+    def test_build_epoch_record_requires_date_source_and_consistency(self):
+        mutations = (
+            (lambda build: build.pop("changelog_date"), "changelog date is missing"),
+            (lambda build: build.__setitem__("changelog_date", "not a date"), "RFC 2822"),
+            (lambda build: build.__setitem__("changelog_date", "Fri, 11 Dec 2026 07:45:01 +0900"), "inconsistent"),
+            (lambda build: build.__setitem__("source_date_epoch_source", "wall clock"), "source is"),
+            (lambda build: build.__setitem__("source_date_epoch", 0), "SOURCE_DATE_EPOCH"),
+        )
+        for index, (mutate, message) in enumerate(mutations):
+            bundle = make_bundle(self.root / f"epoch-bundle-{index}")
+            record = json.loads((bundle / "environment.json").read_text())
+            mutate(record["build"])
+            with self.assertRaisesRegex(PipelineError, message):
+                validate_environment_record(record)
 
     def test_environment_records_with_distinct_execution_ids_are_outside_native_source_archive(self):
         """Fresh run identity is not staged into the source tree before dpkg-source runs."""

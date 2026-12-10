@@ -18,6 +18,7 @@ import tempfile
 import time
 import zipfile
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -115,6 +116,19 @@ def changelog_build_date(path: Path, *, now: int | None = None) -> dict[str, Any
         "checked_at": current,
         "source": "debian/changelog",
     }
+
+
+def _parse_changelog_date(value: object) -> int:
+    """Return the epoch of a recorded RFC 2822 changelog date; reject missing/ambiguous values."""
+    if not isinstance(value, str) or not value.strip():
+        raise PipelineError("changelog date is missing from the build record; HOLD")
+    try:
+        parsed = parsedate_to_datetime(value.strip())
+    except (TypeError, ValueError) as exc:
+        raise PipelineError("changelog date is not a valid RFC 2822 date; HOLD") from exc
+    if parsed is None or parsed.tzinfo is None:
+        raise PipelineError("changelog date has no usable timezone; HOLD")
+    return int(parsed.timestamp())
 
 
 def parse_tag_metadata(message: str) -> dict[str, Any]:
@@ -246,6 +260,8 @@ def validate_environment_record(record: dict[str, Any]) -> None:
         raise PipelineError("SOURCE_DATE_EPOCH is missing from the build record; HOLD")
     if build.get("source_date_epoch_source") != "debian/changelog":
         raise PipelineError("SOURCE_DATE_EPOCH source is missing or unexpected; HOLD")
+    if _parse_changelog_date(build.get("changelog_date")) != build["source_date_epoch"]:
+        raise PipelineError("recorded changelog date and SOURCE_DATE_EPOCH are inconsistent; HOLD")
     if not SHA_RE.fullmatch(str(comparable.get("common_workflow_sha256", ""))):
         raise PipelineError("common workflow source fingerprint is missing or invalid")
     workflow_source_sha = comparable.get("workflow_source_sha")
@@ -430,6 +446,18 @@ def compare_bundles(left_dir: Path, right_dir: Path, *, output_dir: Path, tag_id
             key: {"left": left_diag.get(key), "right": right_diag.get(key)}
             for key in diagnostic_keys if left_diag.get(key) != right_diag.get(key)
         }
+        left_build = le.get("build") if isinstance(le.get("build"), dict) else {}
+        right_build = re_.get("build") if isinstance(re_.get("build"), dict) else {}
+        left_epoch, right_epoch = left_build.get("source_date_epoch"), right_build.get("source_date_epoch")
+        report["source_date_epoch"] = {
+            "left": left_epoch,
+            "right": right_epoch,
+            "equal": left_epoch == right_epoch,
+            "source": {"left": left_build.get("source_date_epoch_source"), "right": right_build.get("source_date_epoch_source")},
+            "changelog_date": {"left": left_build.get("changelog_date"), "right": right_build.get("changelog_date")},
+        }
+        if left_epoch != right_epoch:
+            reasons.append("SOURCE_DATE_EPOCH mismatch between the two builds")
         report["assets"] = {}
         review_required: list[str] = []
         if set(la) != set(ra):
@@ -494,6 +522,15 @@ def compare_bundles(left_dir: Path, right_dir: Path, *, output_dir: Path, tag_id
         lines += ["", "## Environment diagnostics (recorded, not compared)"]
         for key, values in diagnostics.items():
             lines.append(f"- {key}: left={values.get('left')!r} right={values.get('right')!r}")
+    epoch = report.get("source_date_epoch")
+    if isinstance(epoch, dict):
+        lines += [
+            "",
+            "## SOURCE_DATE_EPOCH",
+            "",
+            f"- left: `{epoch.get('left')}`; right: `{epoch.get('right')}`; equal: {epoch.get('equal')}",
+            f"- source: `{(epoch.get('source') or {}).get('left')}` / `{(epoch.get('source') or {}).get('right')}`",
+        ]
     if "tag_identity" in report:
         identity = report["tag_identity"]
         lines += [
