@@ -32,6 +32,9 @@ on:
       deb_sha256:
         description: SHA-256 of the built Debian binary
         value: ${{ jobs.build.outputs.deb_sha256 }}
+      tag_object:
+        description: Original annotated tag object SHA captured by the build job
+        value: ${{ jobs.build.outputs.tag_object }}
 
 permissions:
   contents: read
@@ -48,6 +51,7 @@ jobs:
       version: ${{ steps.identity.outputs.version }}
       manifest_sha256: ${{ steps.hashes.outputs.manifest_sha256 }}
       deb_sha256: ${{ steps.hashes.outputs.deb_sha256 }}
+      tag_object: ${{ steps.identity.outputs.tag_object }}
     steps:
       - name: Check out exact requested source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09

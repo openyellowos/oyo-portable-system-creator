@@ -92,6 +92,20 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("if: success() && steps.compare.outputs.decision == 'PASS' && steps.finalref.outcome == 'success'", RELEASE)
         self.assertIn("accepted-rc-binding.json", RELEASE)
 
+    def test_original_annotated_tag_object_is_bound_across_build_and_compare_jobs(self):
+        # A same-commit replacement annotation must not be silently re-pinned
+        # by the compare job after the build job already verified the original.
+        self.assertIn("tag_object: ${{ steps.identity.outputs.tag_object }}", COMMON)
+        self.assertIn("value: ${{ jobs.build.outputs.tag_object }}", COMMON)
+        compare = RELEASE.split("  compare:", 1)[1]
+        metadata = compare.split("      - name: Parse and validate inert tag metadata", 1)[1].split(
+            "      - name:", 1
+        )[0]
+        self.assertIn("EXPECTED_TAG_OBJECT: ${{ needs.build.outputs.tag_object }}", metadata)
+        self.assertIn('[[ "$tag_object" == "$EXPECTED_TAG_OBJECT" ]] || {', metadata)
+        self.assertIn("RELEASE_TAG_OBJECT: ${{ needs.build.outputs.tag_object }}", compare)
+        self.assertNotIn("steps.metadata.outputs.tag_object", compare)
+
     def test_artifacts_are_distinguished_and_retained_ninety_days(self):
         self.assertIn("rc-accepted-", RC)
         self.assertIn("rc-comparison-", RC)

@@ -53,6 +53,8 @@ jobs:
         id: metadata
         if: steps.checkout.outcome == 'success' && steps.download_tag.outcome == 'success'
         shell: bash
+        env:
+          EXPECTED_TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
         run: |
           set -euo pipefail
           git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME" > "$RUNNER_TEMP/tag-message.txt"
@@ -61,6 +63,10 @@ jobs:
           commit="$(git rev-parse --verify "refs/tags/$GITHUB_REF_NAME^{commit}")"
           [[ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" == "tag" ]]
           tag_object="$(git rev-parse --verify "refs/tags/$GITHUB_REF_NAME")"
+          [[ "$tag_object" == "$EXPECTED_TAG_OBJECT" ]] || {
+            echo "Annotated tag object changed between build and comparison; HOLD" >&2
+            exit 1
+          }
           /usr/bin/python3 scripts/release_pipeline.py validate-tag \
             --metadata "$RUNNER_TEMP/tag-metadata.json" --tag "$GITHUB_REF_NAME" --commit "$commit"
           echo "metadata=$RUNNER_TEMP/tag-metadata.json" >> "$GITHUB_OUTPUT"
@@ -106,7 +112,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
           RELEASE_COMMIT: ${{ github.sha }}
-          RELEASE_TAG_OBJECT: ${{ steps.metadata.outputs.tag_object }}
+          RELEASE_TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
         run: |
           set -euo pipefail
           /usr/bin/python3 scripts/verify_release_safety.py \
