@@ -46,6 +46,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("retention-days: 90", COMMON)
         self.assertIn("name: unverified-${{ inputs.mode }}-build-", COMMON)
 
+    def test_environment_evidence_is_staged_only_after_native_source_package_build(self):
+        environment_step = COMMON.index('--output "$RUNNER_TEMP/environment.json"')
+        package_step = COMMON.index("dpkg-buildpackage -us -uc")
+        stage_step = COMMON.index('cp -- "$RUNNER_TEMP/environment.json" release-bundle/environment.json')
+        self.assertLess(environment_step, package_step)
+        self.assertLess(package_step, stage_step)
+        self.assertNotIn("--output release-bundle/environment.json", COMMON)
+        self.assertIn('cp -- "$RUNNER_TEMP/environment.json" release-bundle/environment.json', COMMON)
+        self.assertIn("workflow source $workflow_sha differs from checked-out source $commit", COMMON)
+
     def test_version_is_dynamic_and_collision_modes_are_distinct(self):
         all_workflows = RC + RELEASE + COMMON
         self.assertNotRegex(all_workflows, r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
@@ -75,6 +85,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertNotRegex(text, r"(?i)gh\s+release\s+(create|upload|edit)")
         self.assertIn("verified-release-candidate-", RELEASE)
         self.assertIn("name: unverified-${{ inputs.mode }}-build-", COMMON)
+        self.assertIn("--expected-tag-object", RELEASE + COMMON)
+        self.assertIn("steps.fetchrc.outcome != 'success'", RELEASE)
+        self.assertIn("prerequisite failed or was skipped", RELEASE)
+        self.assertIn("id: finalref\n        if: success() && steps.compare.outputs.decision == 'PASS'", RELEASE)
+        self.assertIn("if: success() && steps.compare.outputs.decision == 'PASS' && steps.finalref.outcome == 'success'", RELEASE)
+        self.assertIn("accepted-rc-binding.json", RELEASE)
 
     def test_artifacts_are_distinguished_and_retained_ninety_days(self):
         self.assertIn("rc-accepted-", RC)

@@ -147,10 +147,16 @@ def environment_record(*, workflow_path: Path, packages: dict[str, str], env: di
         "kernel_release": platform.release(),
         "packages": dict(sorted(packages.items())),
         "common_workflow_sha256": workflow_sha,
+        "workflow_source_sha": env.get("GITHUB_WORKFLOW_SHA", ""),
     }
     # Empty image metadata is not a valid fingerprint: runner image identity must be observable.
     if not comparable["runner_image_os"] or not comparable["runner_image_version"]:
         raise PipelineError("GitHub runner image identity is missing; HOLD")
+    if not COMMIT_RE.fullmatch(comparable["workflow_source_sha"]):
+        raise PipelineError("actual workflow source SHA is missing; HOLD")
+    source_commit = env.get("RELEASE_COMMIT", env.get("GITHUB_SHA", ""))
+    if comparable["workflow_source_sha"] != source_commit:
+        raise PipelineError("executing workflow source differs from checked-out source commit; HOLD")
     encoded = json.dumps(comparable, sort_keys=True, separators=(",", ":")).encode()
     return {
         "schema": 1,
@@ -172,7 +178,7 @@ def validate_environment_record(record: dict[str, Any]) -> None:
     execution = record.get("execution")
     if record.get("schema") != 1 or not isinstance(comparable, dict) or not isinstance(execution, dict):
         raise PipelineError("environment record schema/comparable/execution data is missing")
-    required_comparable = {"runner_label", "runner_image_os", "runner_image_version", "os_release", "architecture", "kernel_release", "packages", "common_workflow_sha256"}
+    required_comparable = {"runner_label", "runner_image_os", "runner_image_version", "os_release", "architecture", "kernel_release", "packages", "common_workflow_sha256", "workflow_source_sha"}
     if not required_comparable.issubset(comparable):
         raise PipelineError("environment comparable fields are incomplete")
     if comparable.get("runner_label") != "ubuntu-24.04" or comparable.get("runner_image_os") != "ubuntu24" or not comparable.get("runner_image_version"):
@@ -187,6 +193,9 @@ def validate_environment_record(record: dict[str, Any]) -> None:
         raise PipelineError("runner architecture is missing")
     if not SHA_RE.fullmatch(str(comparable.get("common_workflow_sha256", ""))):
         raise PipelineError("common workflow source fingerprint is missing or invalid")
+    workflow_source_sha = comparable.get("workflow_source_sha")
+    if not COMMIT_RE.fullmatch(str(workflow_source_sha)):
+        raise PipelineError("actual workflow source SHA is missing or invalid")
     fingerprint = hashlib.sha256(json.dumps(comparable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if record.get("fingerprint_sha256") != fingerprint:
         raise PipelineError("environment fingerprint does not match normalized environment data")
@@ -194,6 +203,8 @@ def validate_environment_record(record: dict[str, Any]) -> None:
         raise PipelineError("environment build execution identity is missing or invalid")
     if not execution.get("built_at_utc") or not execution.get("workflow_ref") or not execution.get("workflow_sha"):
         raise PipelineError("environment execution timestamp/workflow source identity is incomplete")
+    if execution.get("workflow_sha") != workflow_source_sha or execution.get("workflow_sha") != execution.get("commit"):
+        raise PipelineError("executing workflow source differs from checked-out source commit; HOLD")
 
 
 def _json(path: Path) -> dict[str, Any]:
@@ -305,6 +316,10 @@ def compare_bundles(left_dir: Path, right_dir: Path, *, output_dir: Path) -> dic
             if env_file != manifest.get("environment") or env_info.get("size") != env_path.stat().st_size or env_info.get("sha256") != file_sha256(env_path):
                 raise PipelineError("environment.json is inconsistent with its manifest")
             validate_environment_record(env_file)
+            if manifest.get("execution") != env_file.get("execution"):
+                raise PipelineError("manifest execution identity differs from environment record")
+            if manifest.get("commit") != env_file.get("execution", {}).get("commit"):
+                raise PipelineError("manifest commit differs from environment execution commit")
         la, ra = _asset_map(lm, left_dir), _asset_map(rm, right_dir)
         lid = {k: lm.get(k) for k in ("package", "version", "commit", "architecture")}
         rid = {k: rm.get(k) for k in ("package", "version", "commit", "architecture")}
@@ -387,6 +402,20 @@ def compare_bundles(left_dir: Path, right_dir: Path, *, output_dir: Path) -> dic
     lines += ["", "## Evidence", "```json", json.dumps(report, sort_keys=True, indent=2), "```", ""]
     (output_dir / "comparison.md").write_text("\n".join(lines), encoding="utf-8")
     return report
+
+
+def verify_accepted_rc_binding(accepted_dir: Path, attested_build_dir: Path, *, output_dir: Path) -> None:
+    """Require the hardware-accepted bundle to be exactly build A plus its two attestation links."""
+    accepted_manifest = _json(accepted_dir / "manifest.json")
+    build_manifest = _json(attested_build_dir / "manifest.json")
+    normalized = dict(accepted_manifest)
+    normalized.pop("pre_tag_attestation", None)
+    normalized.pop("pre_tag_comparison", None)
+    if normalized != build_manifest:
+        raise PipelineError("accepted RC manifest is not the attested first-build manifest; HOLD")
+    report = compare_bundles(accepted_dir, attested_build_dir, output_dir=output_dir)
+    if report.get("decision") != "PASS":
+        raise PipelineError("accepted RC assets/environment differ from attested first build; HOLD")
 
 
 def extract_zip_safely(source: Path, destination: Path) -> None:
@@ -530,6 +559,9 @@ def verify_and_fetch_rc(metadata_path: Path, repository: str, destination: Path)
     recheck = compare_bundles(build_dirs[0], build_dirs[1], output_dir=recheck_dir)
     if recheck.get("decision") != "PASS":
         raise PipelineError("downloaded independent RC build artifacts no longer compare PASS; HOLD")
+    verify_accepted_rc_binding(
+        destination, build_dirs[0], output_dir=destination.parent / "rc-accepted-binding"
+    )
     provenance = {
         "schema": 1,
         "repository": repository,

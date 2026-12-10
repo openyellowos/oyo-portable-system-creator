@@ -27,18 +27,21 @@ def _sha(value: object, description: str) -> str:
     return value
 
 
-def resolve_remote_tag_commit(
+def resolve_remote_tag(
     repository: str,
     tag: str,
     api_get: Callable[[str], object],
-) -> str:
-    """Resolve a current remote tag ref, peeling nested annotated tag objects."""
+) -> tuple[str, str]:
+    """Return (outer annotated tag object SHA, peeled commit SHA)."""
     if not RELEASE_TAG_RE.fullmatch(tag):
         raise SafetyError(f"invalid release tag: {tag!r}")
     ref = api_get(f"repos/{repository}/git/ref/tags/{tag}")
     if not isinstance(ref, dict) or ref.get("ref") != f"refs/tags/{tag}":
         raise SafetyError("GitHub returned a missing or unexpected tag ref")
     obj = ref.get("object")
+    if not isinstance(obj, dict) or obj.get("type") != "tag":
+        raise SafetyError("live release ref is not an annotated tag")
+    outer_tag_sha = _sha(obj.get("sha"), "annotated tag object")
     seen: set[str] = set()
     for _ in range(MAX_ANNOTATED_TAG_DEPTH + 1):
         if not isinstance(obj, dict):
@@ -46,7 +49,7 @@ def resolve_remote_tag_commit(
         object_sha = _sha(obj.get("sha"), "tag object")
         object_type = obj.get("type")
         if object_type == "commit":
-            return object_sha
+            return outer_tag_sha, object_sha
         if object_type != "tag":
             raise SafetyError(
                 f"GitHub release tag resolves to unsupported object type {object_type!r}"
@@ -61,15 +64,22 @@ def resolve_remote_tag_commit(
     raise SafetyError("annotated tag nesting exceeds the supported limit")
 
 
-def verify_remote_tag_commit(
+def verify_remote_tag(
     repository: str,
     tag: str,
     expected_commit: str,
+    expected_tag_object: str,
     api_get: Callable[[str], object],
 ) -> None:
     if not SHA_RE.fullmatch(expected_commit):
         raise SafetyError("expected commit is not a full lowercase Git SHA")
-    remote_commit = resolve_remote_tag_commit(repository, tag, api_get)
+    if not SHA_RE.fullmatch(expected_tag_object):
+        raise SafetyError("expected annotated tag object is not a full lowercase Git SHA")
+    remote_tag_object, remote_commit = resolve_remote_tag(repository, tag, api_get)
+    if remote_tag_object != expected_tag_object:
+        raise SafetyError(
+            f"live annotated tag object changed: expected {expected_tag_object}, found {remote_tag_object}"
+        )
     if remote_commit != expected_commit:
         raise SafetyError(
             f"live GitHub tag target changed: expected {expected_commit}, found {remote_commit}"
@@ -92,13 +102,14 @@ def main() -> int:
     parser.add_argument("--repository", required=True, help="owner/repository")
     parser.add_argument("--tag", required=True)
     parser.add_argument("--expected-commit", required=True)
+    parser.add_argument("--expected-tag-object", required=True)
     args = parser.parse_args()
     try:
-        verify_remote_tag_commit(args.repository, args.tag, args.expected_commit, gh_api_get)
+        verify_remote_tag(args.repository, args.tag, args.expected_commit, args.expected_tag_object, gh_api_get)
     except SafetyError as exc:
         print(f"Release safety check failed: {exc}", file=sys.stderr)
         return 1
-    print(f"Live remote tag {args.tag} resolves to {args.expected_commit}")
+    print(f"Live remote annotated tag {args.tag} object {args.expected_tag_object} resolves to {args.expected_commit}")
     return 0
 
 

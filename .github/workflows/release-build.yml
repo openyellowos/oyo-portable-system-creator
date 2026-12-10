@@ -79,7 +79,14 @@ jobs:
             tag_commit="$(git rev-parse --verify "refs/tags/$EXPECTED_TAG^{commit}")"
             [[ "$tag_commit" == "$commit" && "$commit" == "$GITHUB_SHA" ]]
             [[ "$(git cat-file -t "refs/tags/$EXPECTED_TAG")" == "tag" ]]
+            tag_object="$(git rev-parse --verify "refs/tags/$EXPECTED_TAG")"
+            echo "tag_object=$tag_object" >> "$GITHUB_OUTPUT"
           fi
+          workflow_sha="${GITHUB_WORKFLOW_SHA:?GitHub workflow source SHA is required}"
+          [[ "$workflow_sha" == "$commit" ]] || {
+            echo "Caller workflow source $workflow_sha differs from checked-out source $commit; HOLD" >&2
+            exit 1
+          }
           /usr/bin/python3 scripts/release_pipeline.py version --changelog debian/changelog --output "$RUNNER_TEMP/version.json"
           version="$(jq -r '.version' "$RUNNER_TEMP/version.json")"
           tag="$(jq -r '.tag' "$RUNNER_TEMP/version.json")"
@@ -112,10 +119,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_COMMIT: ${{ steps.identity.outputs.commit }}
+          RELEASE_TAG_OBJECT: ${{ steps.identity.outputs.tag_object }}
         run: |
           set -euo pipefail
           /usr/bin/python3 scripts/verify_release_safety.py \
-            --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --expected-commit "$RELEASE_COMMIT"
+            --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --expected-commit "$RELEASE_COMMIT" \
+            --expected-tag-object "$RELEASE_TAG_OBJECT"
 
       - name: Read existing Git tags and GitHub Releases (fail closed)
         env:
@@ -142,7 +151,7 @@ jobs:
           fi
           /usr/bin/python3 scripts/release_pipeline.py check-collisions "${collision_args[@]}"
 
-      - name: Record actual runner, toolchain, and build dependency versions
+      - name: Record actual runner, toolchain, and build dependency versions outside source tree
         env:
           RUNNER_LABEL: ubuntu-24.04
           RELEASE_COMMIT: ${{ steps.identity.outputs.commit }}
@@ -150,7 +159,7 @@ jobs:
           set -euo pipefail
           /usr/bin/python3 scripts/release_pipeline.py environment \
             --workflow .github/workflows/release-build.yml \
-            --output release-bundle/environment.json
+            --output "$RUNNER_TEMP/environment.json"
 
       - name: Run full offline test suite (no skips)
         env:
@@ -179,6 +188,7 @@ jobs:
             exit 1
           fi
           cp -- "${candidates[@]}" release-bundle/assets/
+          cp -- "$RUNNER_TEMP/environment.json" release-bundle/environment.json
 
       - name: Validate package and generate base integrity manifest
         env:
@@ -196,7 +206,7 @@ jobs:
             --release-tags-file "$RUNNER_TEMP/release-tags.txt"
           /usr/bin/python3 scripts/release_pipeline.py manifest \
             --base "$RUNNER_TEMP/base-manifest.json" \
-            --environment release-bundle/environment.json \
+            --environment "$RUNNER_TEMP/environment.json" \
             --assets release-bundle/assets \
             --commit "${{ steps.identity.outputs.commit }}" \
             --output release-bundle/manifest.json
@@ -207,10 +217,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_COMMIT: ${{ steps.identity.outputs.commit }}
+          RELEASE_TAG_OBJECT: ${{ steps.identity.outputs.tag_object }}
         run: |
           set -euo pipefail
           /usr/bin/python3 scripts/verify_release_safety.py \
-            --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --expected-commit "$RELEASE_COMMIT"
+            --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --expected-commit "$RELEASE_COMMIT" \
+            --expected-tag-object "$RELEASE_TAG_OBJECT"
 
       - name: Compute manifest and binary hashes
         id: hashes

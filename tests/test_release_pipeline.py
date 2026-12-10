@@ -25,6 +25,7 @@ from release_pipeline import (
     parse_tag_metadata,
     validate_tag_identity,
     verify_and_fetch_rc,
+    verify_accepted_rc_binding,
     version_from_changelog,
 )
 
@@ -82,6 +83,7 @@ def make_bundle(root: Path, *, postinst="#!/bin/sh\nexit 0\n", payload="expected
         "runner_label": "ubuntu-24.04", "runner_image_os": "ubuntu24", "runner_image_version": "image-1",
         "os_release": {"ID": "ubuntu", "VERSION_ID": "24.04"}, "architecture": "X64",
         "kernel_release": "6.8", "packages": packages, "common_workflow_sha256": "e" * 64,
+        "workflow_source_sha": commit,
     }
     actual_fingerprint = hashlib.sha256(json.dumps(comparable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     env = {
@@ -192,7 +194,7 @@ class ReleasePipelineTests(unittest.TestCase):
 
     def test_environment_fingerprint_is_normalized_and_excludes_execution_fields(self):
         packages = {name: f"1.0-{i}" for i, name in enumerate(BUILD_PACKAGES)}
-        env = {"RUNNER_LABEL": "ubuntu-24.04", "ImageOS": "ubuntu24", "ImageVersion": "img-1", "RUNNER_ARCH": "X64", "GITHUB_SHA": COMMIT, "GITHUB_RUN_ID": "10", "GITHUB_RUN_ATTEMPT": "1"}
+        env = {"RUNNER_LABEL": "ubuntu-24.04", "ImageOS": "ubuntu24", "ImageVersion": "img-1", "RUNNER_ARCH": "X64", "GITHUB_SHA": COMMIT, "GITHUB_RUN_ID": "10", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_WORKFLOW_SHA": COMMIT}
         workflow = self.root / "release-build.yml"
         workflow.write_text("version one\n")
         first = environment_record(workflow_path=workflow, packages=packages, env=env)
@@ -206,14 +208,51 @@ class ReleasePipelineTests(unittest.TestCase):
         workflow.write_text("version two\n")
         fourth = environment_record(workflow_path=workflow, packages=packages, env=env)
         self.assertNotEqual(first["fingerprint_sha256"], fourth["fingerprint_sha256"])
+        with self.assertRaisesRegex(PipelineError, "workflow source differs"):
+            environment_record(workflow_path=workflow, packages=packages, env={**env, "GITHUB_WORKFLOW_SHA": COMMIT_B})
 
     def test_missing_runner_image_or_dependency_is_rejected(self):
         packages = {name: "1" for name in BUILD_PACKAGES}
-        env = {"RUNNER_LABEL": "ubuntu-24.04", "ImageOS": "ubuntu24", "RUNNER_ARCH": "X64"}
+        env = {"RUNNER_LABEL": "ubuntu-24.04", "ImageOS": "ubuntu24", "RUNNER_ARCH": "X64", "GITHUB_WORKFLOW_SHA": COMMIT}
         with self.assertRaisesRegex(PipelineError, "image identity"):
             environment_record(workflow_path=Path(__file__), packages=packages, env=env)
         with self.assertRaisesRegex(PipelineError, "missing build package"):
             environment_record(workflow_path=Path(__file__), packages={}, env=env)
+
+    def test_environment_records_with_distinct_execution_ids_are_outside_native_source_archive(self):
+        """Fresh run identity is not staged into the source tree before dpkg-source runs."""
+        records = self.root / "runner-temp"
+        records.mkdir()
+        first = records / "environment-a.json"
+        second = records / "environment-b.json"
+        first.write_text('{"built_at_utc":"2026-12-10T00:00:00Z","run_id":1}\n')
+        second.write_text('{"built_at_utc":"2026-12-11T00:00:00Z","run_id":2}\n')
+        archives = []
+        for name, record in (("one", first), ("two", second)):
+            source = self.root / name / f"{PACKAGE}-1.0"
+            debian = source / "debian"
+            (debian / "source").mkdir(parents=True)
+            (debian / "source/format").write_text("3.0 (native)\n")
+            (debian / "changelog").write_text(f"{PACKAGE} (1.0) unstable; urgency=medium\n\n  * fixture\n")
+            (debian / "control").write_text(
+                f"Source: {PACKAGE}\nSection: misc\nPriority: optional\nMaintainer: Test <test@example.invalid>\nStandards-Version: 4.6.2\n\nPackage: {PACKAGE}\nArchitecture: all\nDescription: fixture\n"
+            )
+            rules = debian / "rules"
+            rules.write_text("#!/usr/bin/make -f\n%:\n\tdh $@\n")
+            rules.chmod(0o755)
+            (source / "README").write_text("stable source content\n")
+            # Execution-specific evidence stays beside the source checkout, not in it.
+            self.assertTrue(record.is_file())
+            self.assertFalse((source / "release-bundle").exists())
+            result = subprocess.run(["dpkg-source", "-b", str(source)], cwd=source.parent, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            archive = next(source.parent.glob("*.tar.xz"))
+            archives.append(archive)
+        import tarfile
+        for archive in archives:
+            with tarfile.open(archive, "r:xz") as tar:
+                names = tar.getnames()
+            self.assertFalse(any("release-bundle/environment.json" in name for name in names))
 
     def test_independent_identical_builds_pass_and_dynamic_build_dates_are_reported(self):
         left = make_bundle(self.root / "left", build_date="2026-12-10 00:00:00 UTC")
@@ -241,6 +280,33 @@ class ReleasePipelineTests(unittest.TestCase):
         postinst = next(record for record in diffs if record["path"] == "postinst")
         self.assertEqual(postinst["kind"], "maintainer-script-or-package-metadata")
         self.assertIn("echo changed", postinst["unified_diff"])
+
+    def test_accepted_rc_must_be_bound_to_attested_build_bundle(self):
+        accepted = make_bundle(self.root / "accepted")
+        build_a = make_bundle(self.root / "build-a")
+        verify_accepted_rc_binding(accepted, build_a, output_dir=self.root / "binding-pass")
+
+        manifest_path = accepted / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        deb_record = next(item for item in manifest["assets"] if item["name"].endswith(".deb"))
+        (accepted / "assets" / deb_record["name"]).write_bytes(b"different accepted deb")
+        deb_path = accepted / "assets" / deb_record["name"]
+        deb_record["size"] = deb_path.stat().st_size
+        deb_record["sha256"] = digest(deb_path)
+        manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+        with self.assertRaisesRegex(PipelineError, "manifest is not the attested first-build"):
+            verify_accepted_rc_binding(accepted, build_a, output_dir=self.root / "binding-fail")
+
+    def test_manifest_and_environment_execution_identity_must_agree(self):
+        left = make_bundle(self.root / "left")
+        right = make_bundle(self.root / "right")
+        manifest_path = right / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["execution"]["run_id"] = 999
+        manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+        report = compare_bundles(left, right, output_dir=self.root / "comparison-execution")
+        self.assertEqual(report["decision"], "HOLD")
+        self.assertTrue(any("execution identity differs" in reason for reason in report["reasons"]))
 
     def test_deb_payload_diff_is_recorded_without_script_execution(self):
         left = make_bundle(self.root / "left")

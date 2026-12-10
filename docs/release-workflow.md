@@ -24,8 +24,9 @@ Before an RC build, the workflow reads all existing version tags and GitHub
 Releases. API errors or an incomplete response stop the workflow. A pre-tag RC
 fails if that version already has a Git tag or Release. A formal tag build uses a
 separate check: the exact current `v<version>` tag is allowed, but a published
-Release or duplicate tag is not. The live tag ref is also checked before testing
-and again before the unverified artifact is staged.
+Release or duplicate tag is not. The live tag ref must retain the same annotated
+tag-object SHA (not merely peel to the same commit) before testing, before the
+unverified artifact is staged, and before a candidate is verified.
 
 ## Environment manifest and scope of reproducibility
 
@@ -37,6 +38,13 @@ manifest separately records commit, workflow reference/source SHA, run ID,
 attempt, and UTC build time. The normalized comparable subset is JSON-serialized
 with sorted keys and hashed into `fingerprint_sha256`; execution IDs and time are
 excluded from the fingerprint.
+
+The execution record is written under `$RUNNER_TEMP`, outside the source tree,
+and copied into the bundle only after `dpkg-buildpackage` completes. This keeps
+per-run timestamps and IDs out of the native source archive. The shared workflow
+also requires the executing workflow source SHA to equal the checked-out commit;
+if a `workflow_dispatch` selects a different source ref from the revision that
+supplied the caller/reusable workflow, the build stops with HOLD.
 
 The `ubuntu-24.04` label and APT repositories remain mutable. This change does
 **not** pin a container digest, APT snapshot, or every transitive package, and
@@ -60,7 +68,9 @@ actual tag-build environment again.
    `unverified-rc-build-*` artifacts. Each build records its actual checked-out
    commit in its manifest. The workflow-dispatch run's `head_sha` may differ
    from the selected ref; the selected SHA is resolved and checked out explicitly
-   and the manifest is authoritative for the build's source commit.
+   and the manifest is authoritative for the build's source commit. The caller
+   workflow source SHA must also match that selected commit; otherwise the job
+   stops rather than recording a fingerprint for a different workflow revision.
 3. The compare job downloads both artifacts by their distinct artifact IDs. It
    compares package, version, commit, architecture, environment fingerprint,
    `.deb` bytes and source archive bytes. A failed comparison or unavailable
@@ -104,6 +114,9 @@ only exists after upload. The operator copies the ID and hashes from the
 successful RC run summary. The manifest is sealed before upload; metadata then
 points to that manifest and uploaded artifact without a circular dependency.
 The tag message is not a signed attestation or proof of authorization.
+The live tag must continue to reference the exact annotated tag object whose
+message was parsed; replacing that annotation or changing to a lightweight tag
+is HOLD even if the replacement peels to the same commit.
 
 ## Formal tag build and post-tag comparison
 
