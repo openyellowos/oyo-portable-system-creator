@@ -86,7 +86,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("verified-release-candidate-", RELEASE)
         self.assertIn("name: unverified-${{ inputs.mode }}-build-", COMMON)
         self.assertIn("--expected-tag-object", RELEASE + COMMON)
-        self.assertIn("steps.fetchrc.outcome != 'success'", RELEASE)
+        self.assertIn('"${{ steps.fetchrc.outcome }}" != "success"', RELEASE)
+        self.assertIn('--require "fetch_rc=${{ steps.fetchrc.outcome }}"', RELEASE)
         self.assertIn("prerequisite failed or was skipped", RELEASE)
         self.assertIn("id: finalref\n        if: success() && steps.compare.outputs.decision == 'PASS'", RELEASE)
         self.assertIn("if: success() && steps.compare.outputs.decision == 'PASS' && steps.finalref.outcome == 'success'", RELEASE)
@@ -132,6 +133,81 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("never\ncreates, edits, or publishes", docs)
         self.assertIn("Active Tag\nRuleset", docs)
         self.assertIn("COMPARISON.md", docs)
+
+    def test_readme_documents_the_current_annotated_tag_path_without_tag_commands(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("docs/release-workflow.md", readme)
+        self.assertIn("annotated tag", readme)
+        self.assertIn("90日", readme)
+        self.assertIn("実機受入", readme)
+        self.assertIn("製品責任者", readme)
+        self.assertIn("dch", readme)
+        self.assertNotIn("7日間", readme)
+        self.assertNotIn("git tag", readme)
+        self.assertNotIn('git push origin "v', readme)
+
+    def test_no_unescaped_backticks_inside_double_quoted_shell_strings(self):
+        # An unescaped backtick inside double quotes is a command substitution:
+        # `.changes`/`.buildinfo` must never be evaluated by the shell.
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                in_double = False
+                escaped = False
+                for char in line:
+                    if escaped:
+                        escaped = False
+                        continue
+                    if char == "\\":
+                        escaped = True
+                        continue
+                    if char == '"':
+                        in_double = not in_double
+                        continue
+                    if char == "`" and in_double:
+                        self.fail(f"{path.name}:{number}: unescaped backtick inside double quotes: {line.strip()}")
+
+    def test_final_decision_is_separate_from_the_comparison_verdict(self):
+        for source, label in ((RELEASE, "Record the final pipeline decision"), (RC, "Record the final RC decision")):
+            self.assertIn("scripts/release_pipeline.py finalize", source)
+            self.assertIn("final-decision.json", source)
+            self.assertIn(label, source)
+            self.assertLess(source.index(label), source.index("path: comparison/") if "path: comparison/" in source else len(source))
+            self.assertNotIn("append-hold", source)
+        comparison_upload = RELEASE.index("name: release-comparison-")
+        self.assertLess(RELEASE.index("Record the final pipeline decision"), comparison_upload)
+        self.assertLess(RELEASE.index("Upload verified release candidate"), comparison_upload)
+        rc_upload = RC.index("name: rc-comparison-")
+        self.assertLess(RC.index("Record the final RC decision"), rc_upload)
+        self.assertLess(RC.index("Upload verified RC bundle"), rc_upload)
+        self.assertIn("--final-artifact-id", RELEASE)
+        self.assertIn("--final-artifact-id", RC)
+        self.assertIn("verified_candidate_upload=${{ steps.verified.outcome }}", RELEASE)
+        self.assertIn("accepted_rc_upload=${{ steps.accepted.outcome }}", RC)
+        self.assertIn("--evidence \"accepted_rc_manifest=accepted-rc/manifest.json\"", RELEASE)
+
+    def test_rc_compare_job_confirms_dependency_results_and_artifact_ids(self):
+        self.assertIn("scripts/release_pipeline.py requirements", RC)
+        self.assertIn("rc-requirements.json", RC)
+        self.assertIn('--github-output "$GITHUB_OUTPUT"', RC)
+        self.assertIn("steps.requirements.outputs.ready == '1'", RC)
+        self.assertIn('--artifact-id "build_a=$BUILD_A_ARTIFACT_ID"', RC)
+        self.assertIn('echo "decision=$(jq -r \'.decision\' comparison/comparison.json)"', RC)
+        self.assertNotIn('echo "decision=PASS"', RC)
+
+    def test_annotated_tag_identity_is_recorded_with_object_and_commit(self):
+        self.assertIn("scripts/release_pipeline.py tag-identity", RELEASE)
+        self.assertIn('--tag-object "$tag_object"', RELEASE)
+        self.assertIn("tag-identity.json", RELEASE)
+        self.assertIn('--tag-identity "$RUNNER_TEMP/tag-identity.json"', RELEASE)
+        self.assertIn('--expected-tag-object "${{ needs.build.outputs.tag_object }}"', RELEASE)
+        self.assertIn("annotated_tag_object", (ROOT / "scripts" / "release_pipeline.py").read_text(encoding="utf-8"))
+        docs = (ROOT / "docs" / "release-workflow.md").read_text(encoding="utf-8")
+        self.assertIn("annotated_tag_object", docs)
+        self.assertIn("tag_target_commit", docs)
+        self.assertIn('git rev-parse "refs/tags/v<version>^{commit}"', docs)
+        self.assertIn("final-decision.json", docs)
+        self.assertIn("artifact service is unavailable", docs)
+        self.assertIn("head_sha", docs)
 
 
 if __name__ == "__main__":

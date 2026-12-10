@@ -66,11 +66,26 @@ actual tag-build environment again.
    `scripts/run_release_tests.py` (zero tests or skips fail), compile Python,
    build packages, validate them, and upload uniquely named
    `unverified-rc-build-*` artifacts. Each build records its actual checked-out
-   commit in its manifest. The workflow-dispatch run's `head_sha` may differ
-   from the selected ref; the selected SHA is resolved and checked out explicitly
-   and the manifest is authoritative for the build's source commit. The caller
-   workflow source SHA must also match that selected commit; otherwise the job
-   stops rather than recording a fingerprint for a different workflow revision.
+   commit in its manifest. The selected SHA is resolved once and checked out
+   explicitly, and the caller workflow source SHA must also match that selected
+   commit; otherwise the job stops rather than recording a fingerprint for a
+   different workflow revision.
+
+   The outside GitHub API is checked for the same relation. The REST workflow-run
+   object defines `head_sha` as "the SHA of the head commit that points to the
+   version of the workflow being run"; a `workflow_dispatch` run therefore
+   reports the dispatch ref commit that supplied the workflow definition. Because
+   the build job already requires `GITHUB_WORKFLOW_SHA` to equal the checked-out
+   commit, an accepted RC can only have `run.head_sha` equal to the built commit
+   recorded in the tag metadata. The tag workflow enforces that equality and
+   stops with HOLD on any other relation. A dispatch whose ref commit differs
+   from the built commit fails the build-side check and never produces an
+   accepted RC, so no alternative comparison is needed for this execution form.
+   If GitHub later introduces an execution form where the workflow definition
+   comes from a different ref than `head_sha`, the sealed manifest's
+   `execution.workflow_sha`, `commit`, and the artifact's `workflow_run.head_sha`
+   must be reconciled explicitly; an unreconciled relation is HOLD and is never
+   auto-accepted. See [workflow run object](https://docs.github.com/en/rest/actions/workflow-runs).
 3. The compare job downloads both artifacts by their distinct artifact IDs. It
    compares package, version, commit, architecture, environment fingerprint,
    `.deb` bytes and source archive bytes. A failed comparison or unavailable
@@ -89,6 +104,12 @@ actual tag-build environment again.
 6. Independently review the change and tests, and obtain explicit product-owner
    approval to create the annotated tag. Neither Actions nor this document
    creates that approval.
+
+The compare job records the accepted-RC dependency state first: it writes
+`rc-requirements.json` with the `resolve`/`build_a`/`build_b` job results and
+with each build artifact ID, its presence, and whether the two IDs are distinct.
+If any of those is missing or failed, the download and compare steps are skipped
+instead of comparing whatever happens to be available.
 
 ### Annotated tag metadata format
 
@@ -157,12 +178,58 @@ metadata diffs are retained for human analysis, not automatically declared
 harmless. Environment fingerprints must still match. Any missing identity
 field or identity mismatch is HOLD.
 
+6. Records the annotated tag identity that was actually compared. The build job
+   captures the live tag object SHA before the build and exposes it as a workflow
+   output; the compare job writes `tag-identity.json` with the tag name, the
+   annotated tag object SHA, and the tag target commit SHA, and injects it into
+   the comparison report. The verified candidate manifest additionally carries
+   `tag_identity` plus the top-level `annotated_tag_object` and
+   `tag_target_commit`, and `attach-comparison` refuses to build a verified
+   candidate when the recorded tag object differs from the build job output or
+   the tag name/commit differ from that candidate. The summary prints both SHAs.
+   The live-ref verification still uses the original build output, so a
+   replacement annotation is never re-pinned.
+
 On PASS, the workflow creates a separately named
 `verified-release-candidate-*` Actions artifact containing the tag-built
-candidate, manifest, and post-tag comparison. It does **not** create a GitHub
-Release or publish anything. On mismatch or verification failure, it uploads a
-`release-comparison-*` diagnostic artifact and leaves only clearly named
-unverified candidates; it never uploads a verified candidate.
+candidate, manifest, tag identity, and post-tag comparison. It does **not**
+create a GitHub Release or publish anything. On mismatch or verification
+failure, it uploads a `release-comparison-*` diagnostic artifact and leaves only
+clearly named unverified candidates; it never uploads a verified candidate.
+
+## Comparison verdict and final pipeline decision
+
+The comparison report and the pipeline decision are separate records.
+`comparison.json` answers only "do the accepted RC and the tag build match?".
+`final-decision.json` answers "may this run be treated as a verified candidate?".
+The final decision is HOLD unless all of the following hold:
+
+- `build`, `checkout`, `download_tag`, `tag_metadata`, `fetch_rc`, `compare`,
+  `final_live_ref`, and the verified-candidate upload all succeeded;
+- the comparison verdict is PASS;
+- the tag-candidate manifest, accepted-RC manifest, and accepted-RC provenance
+  are present and non-empty;
+- the verified artifact ID is present (or, for an RC run, the accepted artifact
+  ID), and the annotated tag object still equals the build output.
+
+A comparison PASS alone never authorises acceptance or publication. A failing
+verified-candidate upload, a skipped final live-ref check, or a missing evidence
+file turns the final decision to HOLD while leaving the comparison verdict as
+recorded, so a genuinely successful comparison is not lost or rewritten.
+`final-decision.md` lists the HOLD reasons, the required steps/jobs with their
+outcomes, and the required evidence with its presence.
+
+The operational confirmation conditions are: the workflow run is green, the
+final decision record says PASS, the named accepted/verified artifact exists with
+the recorded ID, and `rc-requirements.json` (RC) or the final-decision evidence
+list (tag) shows the required artifacts as present.
+
+Diagnostic saving can itself fail. If the artifact service is unavailable and
+`release-comparison-*`/`rc-comparison-*` cannot be uploaded, the run fails or is
+left red and no verified candidate may be used: treat a missing diagnostic
+artifact as HOLD, record the run ID and the reason in the release record, and
+re-run the comparison from the same immutable inputs. Never infer PASS from a
+missing report or from a green subset of steps.
 
 ## HOLD conditions and diagnostics
 
@@ -215,6 +282,20 @@ cross-run RC and its two build artifacts by ID; build jobs do not receive that
 permission. The administrator must also obtain explicit product-owner approval
 to publish. If any check or approval is unavailable, do not publish.
 
+Immediately before publication, also compare both recorded SHAs against the live
+tag, and require all four values to agree:
+
+```bash
+git rev-parse "refs/tags/v<version>"            # must equal annotated_tag_object in the manifest
+git rev-parse "refs/tags/v<version>^{commit}"   # must equal tag_target_commit in the manifest
+```
+
+The same two values are printed in the workflow summary and stored in
+`tag-identity.json` inside both the verified candidate and the comparison
+artifact. A tag object that differs from `annotated_tag_object` means the
+annotation was replaced after the comparison, even if the peeled commit is
+unchanged; that is HOLD, not a publication.
+
 GitHub does not offer an atomic “publish only if this tag still points to SHA X”
 operation. Manual publication, Ruleset state, and privileged administrators
 remain operational trust boundaries.
@@ -257,3 +338,13 @@ formal tag run
 [release notes](release-notes-v1.0.0.md). They document the detected runner and
 `dh-python` drift and resulting `.deb` differences. The original v1.0.0 tag,
 release, and published artifacts remain unchanged.
+
+An operator-side copy of that comparison record was later located read-only
+outside the repository, at
+`/home/toshio/.openclaw/workspace/releases/v1.0.0/COMPARISON.md`
+(5,634 bytes, SHA-256
+`bbb713f511e14471c7126b79cb2f83bcecde5daa08a5dfbdca5d1dfa5dbc881c`, created
+2026-12-08). It records the same RC/formal-tag `.deb` hashes as the acceptance
+record above. It is a preserved historical artifact only: it is not added to the
+repository, is not regenerated, and does not change the v1.0.0 tag, release, or
+assets.

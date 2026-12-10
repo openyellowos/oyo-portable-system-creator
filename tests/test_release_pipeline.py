@@ -22,11 +22,14 @@ from release_pipeline import (
     create_rc_attestation,
     environment_record,
     extract_zip_safely,
+    finalize_decision,
     parse_tag_metadata,
+    record_requirements,
     validate_tag_identity,
     verify_and_fetch_rc,
     verify_accepted_rc_binding,
     version_from_changelog,
+    write_tag_identity,
 )
 
 
@@ -394,12 +397,191 @@ class ReleasePipelineTests(unittest.TestCase):
         provenance.write_text('{"artifact_id":456}')
         metadata = self.root / "tag-metadata.json"
         metadata.write_text('{"run_id":123}')
-        attach_comparison(bundle, comparison, rc_provenance=provenance, tag_metadata=metadata)
+        identity = write_tag_identity(
+            tag=f"v{VERSION}", tag_object="f" * 40, commit=COMMIT, output=self.root / "tag-identity.json"
+        )
+        attach_comparison(
+            bundle, comparison, rc_provenance=provenance, tag_metadata=metadata,
+            tag_identity=self.root / "tag-identity.json", expected_tag_object=identity["annotated_tag_object"],
+        )
         manifest = json.loads((bundle / "manifest.json").read_text())
-        for key in ("post_tag_comparison", "rc_provenance", "tag_metadata"):
+        for key in ("post_tag_comparison", "rc_provenance", "tag_metadata", "tag_identity"):
             item = manifest[key]
             self.assertEqual(item["size"], (bundle / item["name"]).stat().st_size)
             self.assertEqual(item["sha256"], digest(bundle / item["name"]))
+        self.assertEqual(manifest["annotated_tag_object"], "f" * 40)
+        self.assertEqual(manifest["tag_target_commit"], COMMIT)
+
+    def test_verified_candidate_requires_tag_identity_object_and_commit_agreement(self):
+        bundle = make_bundle(self.root / "bundle")
+        comparison = self.root / "comparison.json"
+        comparison.write_text('{"decision":"PASS"}')
+        provenance = self.root / "rc-provenance.json"
+        provenance.write_text('{"artifact_id":456}')
+        metadata = self.root / "tag-metadata.json"
+        metadata.write_text('{"run_id":123}')
+        identity = write_tag_identity(
+            tag=f"v{VERSION}", tag_object="f" * 40, commit=COMMIT, output=self.root / "tag-identity.json"
+        )
+        with self.assertRaisesRegex(PipelineError, "build job output"):
+            attach_comparison(
+                bundle, comparison, rc_provenance=provenance, tag_metadata=metadata,
+                tag_identity=self.root / "tag-identity.json", expected_tag_object="e" * 40,
+            )
+        self.assertEqual(identity["tag_commit"], COMMIT)
+        write_tag_identity(tag=f"v{VERSION}", tag_object="f" * 40, commit=COMMIT_B, output=self.root / "wrong-commit.json")
+        with self.assertRaisesRegex(PipelineError, "target commit"):
+            attach_comparison(
+                bundle, comparison, rc_provenance=provenance, tag_metadata=metadata,
+                tag_identity=self.root / "wrong-commit.json",
+            )
+        write_tag_identity(tag="v9.9.9", tag_object="f" * 40, commit=COMMIT, output=self.root / "wrong-tag.json")
+        with self.assertRaisesRegex(PipelineError, "tag name"):
+            attach_comparison(
+                bundle, comparison, rc_provenance=provenance, tag_metadata=metadata,
+                tag_identity=self.root / "wrong-tag.json",
+            )
+        with self.assertRaisesRegex(PipelineError, "tag_identity"):
+            attach_comparison(bundle, comparison, rc_provenance=provenance, tag_metadata=metadata)
+
+    def test_tag_identity_must_be_a_well_formed_object_sha_and_commit(self):
+        with self.assertRaisesRegex(PipelineError, "tag object"):
+            write_tag_identity(tag=f"v{VERSION}", tag_object="not-a-sha", commit=COMMIT, output=self.root / "bad.json")
+        with self.assertRaisesRegex(PipelineError, "commit"):
+            write_tag_identity(tag=f"v{VERSION}", tag_object="f" * 40, commit="HEAD", output=self.root / "bad.json")
+        with self.assertRaisesRegex(PipelineError, "tag name"):
+            write_tag_identity(tag="1.2.3", tag_object="f" * 40, commit=COMMIT, output=self.root / "bad.json")
+
+    def test_comparison_report_records_the_annotated_tag_identity(self):
+        left = make_bundle(self.root / "left")
+        right = make_bundle(self.root / "right")
+        identity = {"tag": f"v{VERSION}", "annotated_tag_object": "f" * 40, "tag_commit": COMMIT}
+        report = compare_bundles(left, right, output_dir=self.root / "comparison", tag_identity=identity)
+        self.assertEqual(report["decision"], "PASS")
+        self.assertEqual(report["tag_identity"]["annotated_tag_object"], "f" * 40)
+        self.assertEqual(report["tag_identity"]["tag_commit"], COMMIT)
+        text = (self.root / "comparison/comparison.md").read_text(encoding="utf-8")
+        self.assertIn("annotated tag object SHA", text)
+        self.assertIn("f" * 40, text)
+        broken = compare_bundles(left, right, output_dir=self.root / "comparison-bad", tag_identity={"tag": "v" + VERSION})
+        self.assertEqual(broken["decision"], "HOLD")
+
+    def test_final_decision_is_hold_when_a_required_step_fails_even_if_comparison_passed(self):
+        comparison = self.root / "comparison"
+        comparison.mkdir()
+        (comparison / "comparison.json").write_text('{"schema":1,"decision":"PASS","reasons":[]}')
+        evidence = self.root / "accepted-manifest.json"
+        evidence.write_text("{}\n")
+        record = finalize_decision(
+            output_dir=comparison,
+            comparison_path=comparison / "comparison.json",
+            requirements=[("compare", "success"), ("verified_candidate_upload", "failure")],
+            evidence=[("accepted_rc_manifest", evidence)],
+            final_artifact_id="123",
+        )
+        self.assertEqual(record["decision"], "HOLD")
+        self.assertEqual(record["comparison_decision"], "PASS")
+        self.assertTrue(any("verified_candidate_upload" in reason for reason in record["reasons"]))
+        # The successful comparison verdict is preserved, not rewritten to HOLD.
+        self.assertEqual(json.loads((comparison / "comparison.json").read_text())["decision"], "PASS")
+        self.assertTrue((comparison / "final-decision.json").is_file())
+        self.assertIn("Final release decision: HOLD", (comparison / "final-decision.md").read_text(encoding="utf-8"))
+
+    def test_final_decision_pass_requires_all_evidence_and_a_final_artifact_id(self):
+        comparison = self.root / "comparison-pass"
+        comparison.mkdir()
+        (comparison / "comparison.json").write_text('{"schema":1,"decision":"PASS","reasons":[]}')
+        evidence = self.root / "manifest.json"
+        evidence.write_text("{}\n")
+        identity = write_tag_identity(
+            tag=f"v{VERSION}", tag_object="f" * 40, commit=COMMIT, output=self.root / "tag-identity.json"
+        )
+        passing = finalize_decision(
+            output_dir=comparison,
+            comparison_path=comparison / "comparison.json",
+            requirements=[("compare", "success"), ("verified_candidate_upload", "success")],
+            evidence=[("tag_candidate_manifest", evidence)],
+            final_artifact_id="987",
+            tag_identity_path=self.root / "tag-identity.json",
+            expected_tag_object=identity["annotated_tag_object"],
+        )
+        self.assertEqual(passing["decision"], "PASS")
+        self.assertEqual(passing["tag_identity"]["tag_commit"], COMMIT)
+        missing_evidence = finalize_decision(
+            output_dir=self.root / "final-missing",
+            comparison_path=comparison / "comparison.json",
+            requirements=[("compare", "success")],
+            evidence=[("tag_candidate_manifest", self.root / "does-not-exist.json")],
+            final_artifact_id="987",
+        )
+        self.assertEqual(missing_evidence["decision"], "HOLD")
+        self.assertTrue(any("missing or empty" in reason for reason in missing_evidence["reasons"]))
+        no_id = finalize_decision(
+            output_dir=self.root / "final-no-id",
+            comparison_path=comparison / "comparison.json",
+            requirements=[("compare", "success")],
+            evidence=[("tag_candidate_manifest", evidence)],
+            final_artifact_id="",
+        )
+        self.assertEqual(no_id["decision"], "HOLD")
+        skipped = finalize_decision(
+            output_dir=self.root / "final-skipped",
+            comparison_path=comparison / "comparison.json",
+            requirements=[("final_live_ref", "skipped")],
+            evidence=[("tag_candidate_manifest", evidence)],
+            final_artifact_id="987",
+        )
+        self.assertEqual(skipped["decision"], "HOLD")
+        self.assertTrue(any("not-run" in item["outcome"] or "skipped" in item["outcome"] for item in skipped["requirements"]))
+        wrong_object = finalize_decision(
+            output_dir=self.root / "final-wrong-object",
+            comparison_path=comparison / "comparison.json",
+            requirements=[("compare", "success")],
+            evidence=[("tag_candidate_manifest", evidence)],
+            final_artifact_id="987",
+            tag_identity_path=self.root / "tag-identity.json",
+            expected_tag_object="e" * 40,
+        )
+        self.assertEqual(wrong_object["decision"], "HOLD")
+        no_comparison = finalize_decision(
+            output_dir=self.root / "final-no-comparison",
+            comparison_path=self.root / "absent.json",
+            requirements=[("compare", "success")],
+            evidence=[("tag_candidate_manifest", evidence)],
+            final_artifact_id="987",
+        )
+        self.assertEqual(no_comparison["decision"], "HOLD")
+        self.assertEqual(no_comparison["comparison_decision"], "unavailable")
+
+    def test_rc_requirements_record_dependency_results_and_artifact_ids(self):
+        output = self.root / "requirements.json"
+        github_output = self.root / "github-output.txt"
+        record = record_requirements(
+            output=output,
+            requirements=[("resolve", "success"), ("build_a", "success"), ("build_b", "success")],
+            artifact_ids=[("build_a", "11"), ("build_b", "12")],
+            github_output=github_output,
+        )
+        self.assertTrue(record["ready"])
+        self.assertEqual(github_output.read_text(encoding="utf-8"), "ready=1\n")
+        self.assertEqual(json.loads(output.read_text())["requirements"][1]["name"], "build_a")
+        failed = record_requirements(
+            output=self.root / "requirements-fail.json",
+            requirements=[("build_a", "failure")],
+            artifact_ids=[("build_a", ""), ("build_b", "11")],
+            github_output=self.root / "github-output-fail.txt",
+        )
+        self.assertFalse(failed["ready"])
+        self.assertEqual((self.root / "github-output-fail.txt").read_text(encoding="utf-8"), "ready=0\n")
+        self.assertTrue(any("did not succeed" in reason for reason in failed["reasons"]))
+        self.assertTrue(any("missing" in reason for reason in failed["reasons"]))
+        duplicate = record_requirements(
+            output=self.root / "requirements-duplicate.json",
+            requirements=[("build_a", "success"), ("build_b", "success")],
+            artifact_ids=[("build_a", "11"), ("build_b", "11")],
+        )
+        self.assertFalse(duplicate["ready"])
+        self.assertTrue(any("not distinct" in reason for reason in duplicate["reasons"]))
 
     def test_zip_extraction_rejects_path_traversal(self):
         archive_path = self.root / "bad.zip"
@@ -451,6 +633,28 @@ class ReleasePipelineTests(unittest.TestCase):
         expired = {"id": 456, "expired": True}
         with patch("release_pipeline._gh_json", side_effect=[run, workflow, expired]):
             with self.assertRaisesRegex(PipelineError, "expired"):
+                verify_and_fetch_rc(metadata_path, "owner/repo", self.root / "accepted")
+
+    def test_rc_run_head_sha_must_equal_the_built_commit_in_tag_metadata(self):
+        metadata = {
+            "schema": 1, "version": VERSION, "commit": COMMIT, "run_id": 123,
+            "run_attempt": 1, "artifact_id": 456, "manifest_sha256": "c" * 64,
+            "deb_sha256": "d" * 64,
+        }
+        metadata_path = self.root / "tag-metadata.json"
+        metadata_path.write_text(json.dumps(metadata))
+        run = {
+            "id": 123, "run_attempt": 1, "status": "completed", "conclusion": "success",
+            "event": "workflow_dispatch", "head_sha": COMMIT_B,
+            "repository": {"full_name": "owner/repo"}, "workflow_id": 44,
+            "path": ".github/workflows/build-rc.yml",
+        }
+        with patch("release_pipeline._gh_json", return_value=run):
+            with self.assertRaisesRegex(PipelineError, "head SHA differs"):
+                verify_and_fetch_rc(metadata_path, "owner/repo", self.root / "accepted")
+        run["head_sha"] = ""
+        with patch("release_pipeline._gh_json", return_value=run):
+            with self.assertRaisesRegex(PipelineError, "head SHA is missing"):
                 verify_and_fetch_rc(metadata_path, "owner/repo", self.root / "accepted")
 
     def test_artifact_download_checks_api_size_and_extracts_by_exact_id(self):

@@ -253,6 +253,29 @@ def _deb_identity(path: Path) -> dict[str, str]:
     return {"package": fields["Package"], "version": fields["Version"], "architecture": fields["Architecture"]}
 
 
+def _tag_identity(record: Any) -> dict[str, Any]:
+    """Validate the recorded annotated-tag identity (tag name, tag object, target commit)."""
+    if not isinstance(record, dict):
+        raise PipelineError("annotated tag identity record is not an object")
+    tag = record.get("tag")
+    tag_object = record.get("annotated_tag_object")
+    commit = record.get("tag_commit")
+    if not isinstance(tag, str) or not tag.startswith("v") or len(tag) < 2:
+        raise PipelineError("annotated tag identity has an invalid tag name")
+    if not isinstance(tag_object, str) or not COMMIT_RE.fullmatch(tag_object):
+        raise PipelineError("annotated tag identity has an invalid tag object SHA")
+    if not isinstance(commit, str) or not COMMIT_RE.fullmatch(commit):
+        raise PipelineError("annotated tag identity has an invalid target commit SHA")
+    return {"schema": 1, "tag": tag, "annotated_tag_object": tag_object, "tag_commit": commit}
+
+
+def write_tag_identity(*, tag: str, tag_object: str, commit: str, output: Path) -> dict[str, Any]:
+    record = _tag_identity({"tag": tag, "annotated_tag_object": tag_object, "tag_commit": commit})
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    return record
+
+
 def _deb_file_differences(left: Path, right: Path) -> list[dict[str, str]]:
     diffs: list[dict[str, str]] = []
     with tempfile.TemporaryDirectory(prefix="psc-deb-compare-") as tmp:
@@ -303,10 +326,15 @@ def _deb_file_differences(left: Path, right: Path) -> list[dict[str, str]]:
     return diffs
 
 
-def compare_bundles(left_dir: Path, right_dir: Path, *, output_dir: Path) -> dict[str, Any]:
+def compare_bundles(left_dir: Path, right_dir: Path, *, output_dir: Path, tag_identity: dict[str, Any] | None = None) -> dict[str, Any]:
     """Compare RC/RC or RC/tag bundles; any unverifiable or mismatching identity is HOLD."""
     reasons: list[str] = []
     report: dict[str, Any] = {"schema": 1, "decision": "HOLD", "reasons": reasons}
+    if tag_identity is not None:
+        try:
+            report["tag_identity"] = _tag_identity(tag_identity)
+        except PipelineError as exc:
+            reasons.append(f"annotated tag identity unavailable: {exc}")
     try:
         lm, rm = _json(left_dir / "manifest.json"), _json(right_dir / "manifest.json")
         le, re_ = _json(left_dir / "environment.json"), _json(right_dir / "environment.json")
@@ -399,6 +427,16 @@ def compare_bundles(left_dir: Path, right_dir: Path, *, output_dir: Path) -> dic
     (output_dir / "comparison.json").write_text(json.dumps(report, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     lines = [f"# Release comparison: {report['decision']}", "", "## HOLD reasons"]
     lines.extend([f"- {reason}" for reason in reasons] or ["- None"])
+    if "tag_identity" in report:
+        identity = report["tag_identity"]
+        lines += [
+            "",
+            "## Annotated tag identity",
+            "",
+            f"- tag: `{identity['tag']}`",
+            f"- annotated tag object SHA: `{identity['annotated_tag_object']}`",
+            f"- tag target commit SHA: `{identity['tag_commit']}`",
+        ]
     lines += ["", "## Evidence", "```json", json.dumps(report, sort_keys=True, indent=2), "```", ""]
     (output_dir / "comparison.md").write_text("\n".join(lines), encoding="utf-8")
     return report
@@ -485,6 +523,16 @@ def verify_and_fetch_rc(metadata_path: Path, repository: str, destination: Path)
         raise PipelineError("RC workflow did not complete successfully; HOLD")
     if run.get("event") != "workflow_dispatch":
         raise PipelineError("RC run was not created by the approved RC workflow_dispatch path; HOLD")
+    head_sha = run.get("head_sha")
+    if not isinstance(head_sha, str) or not COMMIT_RE.fullmatch(head_sha):
+        raise PipelineError("RC workflow run head SHA is missing or invalid; HOLD")
+    # The REST workflow-run object defines head_sha as "the SHA of the head commit that points to the
+    # version of the workflow being run". The shared build job additionally requires
+    # GITHUB_WORKFLOW_SHA == the checked-out commit, so a run that produced a valid accepted RC has
+    # run.head_sha == the built commit recorded in the tag metadata. Any other relation cannot be
+    # reconciled from the outside, so it stays HOLD instead of being accepted on the manifest alone.
+    if head_sha != metadata["commit"]:
+        raise PipelineError("RC workflow run head SHA differs from the built commit in tag metadata; HOLD")
     run_repository = run.get("repository")
     if not isinstance(run_repository, dict) or run_repository.get("full_name", "").lower() != repository.lower():
         raise PipelineError("RC workflow run belongs to a different repository; HOLD")
@@ -570,7 +618,8 @@ def verify_and_fetch_rc(metadata_path: Path, repository: str, destination: Path)
         "workflow_id": run.get("workflow_id"),
         "workflow_path": workflow.get("path"),
         "workflow_event": run.get("event"),
-        "workflow_head_sha": run.get("head_sha"),
+        "workflow_head_sha": head_sha,
+        "workflow_head_sha_equals_built_commit": True,
         "actual_checked_out_commit": metadata["commit"],
         "accepted_artifact": {"id": accepted_record["id"], "name": accepted_record.get("name"), "size_in_bytes": accepted_record["size_in_bytes"], "archive_sha256": accepted_record["downloaded_archive_sha256"]},
         "independent_build_artifacts": build_provenance,
@@ -693,7 +742,15 @@ def create_rc_attestation(bundle: Path, second_bundle: Path, comparison_path: Pa
     return attestation
 
 
-def attach_comparison(bundle: Path, comparison_path: Path, *, rc_provenance: Path | None = None, tag_metadata: Path | None = None) -> None:
+def attach_comparison(
+    bundle: Path,
+    comparison_path: Path,
+    *,
+    rc_provenance: Path | None = None,
+    tag_metadata: Path | None = None,
+    tag_identity: Path | None = None,
+    expected_tag_object: str = "",
+) -> None:
     report = _json(comparison_path)
     if report.get("decision") != "PASS":
         raise PipelineError("cannot mark a HOLD comparison as a verified candidate")
@@ -716,7 +773,154 @@ def attach_comparison(bundle: Path, comparison_path: Path, *, rc_provenance: Pat
         copied_evidence = bundle / filename
         shutil.copyfile(source, copied_evidence)
         manifest[field] = {"name": filename, "size": copied_evidence.stat().st_size, "sha256": file_sha256(copied_evidence)}
+    if tag_identity is None or not tag_identity.is_file():
+        raise PipelineError("required verified candidate evidence is missing: tag_identity")
+    identity = _tag_identity(_json(tag_identity))
+    if expected_tag_object and identity["annotated_tag_object"] != expected_tag_object:
+        raise PipelineError("annotated tag object differs from the build job output; HOLD")
+    if identity["tag"] != manifest.get("tag"):
+        raise PipelineError("annotated tag name differs from the verified candidate manifest; HOLD")
+    if identity["tag_commit"] != manifest.get("commit"):
+        raise PipelineError("annotated tag target commit differs from the verified candidate manifest; HOLD")
+    copied_identity = bundle / "tag-identity.json"
+    shutil.copyfile(tag_identity, copied_identity)
+    manifest["tag_identity"] = {
+        **identity,
+        "name": copied_identity.name,
+        "size": copied_identity.stat().st_size,
+        "sha256": file_sha256(copied_identity),
+    }
+    # Duplicate the two SHAs at the top level so a publication check can compare them without
+    # reading the nested record: the tag object is what was compared, the commit is what it peels to.
+    manifest["annotated_tag_object"] = identity["annotated_tag_object"]
+    manifest["tag_target_commit"] = identity["tag_commit"]
     manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+
+
+def record_requirements(
+    *,
+    output: Path,
+    requirements: list[tuple[str, str]],
+    artifact_ids: list[tuple[str, str]],
+    github_output: Path | None = None,
+) -> dict[str, Any]:
+    """Record dependency-job outcomes and artifact-ID existence; the record never hides a failure."""
+    reasons: list[str] = []
+    records = []
+    for name, outcome in requirements:
+        satisfied = outcome == "success"
+        records.append({"name": name, "outcome": outcome or "unknown", "satisfied": satisfied})
+        if not satisfied:
+            reasons.append(f"required job '{name}' did not succeed (outcome: {outcome or 'unknown'})")
+    id_records = []
+    seen: set[str] = set()
+    for name, value in artifact_ids:
+        text = value.strip() if isinstance(value, str) else ""
+        present = bool(text) and text.isdigit() and int(text) > 0
+        duplicate = present and text in seen
+        if present:
+            seen.add(text)
+        id_records.append({"name": name, "artifact_id": text or None, "present": present, "distinct": not duplicate})
+        if not present:
+            reasons.append(f"artifact ID for '{name}' is missing or not a positive integer")
+        elif duplicate:
+            reasons.append(f"artifact IDs are not distinct: '{name}' reuses {text}")
+    record = {
+        "schema": 1,
+        "ready": not reasons,
+        "requirements": records,
+        "artifact_ids": id_records,
+        "reasons": reasons,
+    }
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    if github_output is not None:
+        with github_output.open("a", encoding="utf-8") as stream:
+            stream.write(f"ready={'1' if record['ready'] else '0'}\n")
+    return record
+
+
+def finalize_decision(
+    *,
+    output_dir: Path,
+    comparison_path: Path | None,
+    requirements: list[tuple[str, str]],
+    evidence: list[tuple[str, Path]],
+    final_artifact_id: str = "",
+    tag_identity_path: Path | None = None,
+    expected_tag_object: str = "",
+) -> dict[str, Any]:
+    """Record the pipeline decision separately from the comparison verdict.
+
+    A comparison PASS is necessary but never sufficient: any required step, job, artifact, or
+    tag-identity check that failed, was skipped, or cannot be verified makes the final decision HOLD.
+    The comparison report itself is left untouched so a valid comparison result is not lost.
+    """
+    reasons: list[str] = []
+    requirement_records = []
+    for name, outcome in requirements:
+        satisfied = outcome == "success"
+        requirement_records.append({"name": name, "outcome": outcome or "not-run", "satisfied": satisfied})
+        if not satisfied:
+            reasons.append(f"required step or job '{name}' did not succeed (outcome: {outcome or 'not-run'})")
+    evidence_records = []
+    for name, path in evidence:
+        present = path.is_file() and path.stat().st_size > 0
+        evidence_records.append({"name": name, "path": path.as_posix(), "present": present})
+        if not present:
+            reasons.append(f"required evidence '{name}' is missing or empty: {path}")
+    comparison_decision = "unavailable"
+    if comparison_path is not None and comparison_path.is_file():
+        try:
+            comparison_decision = str(_json(comparison_path).get("decision", "unavailable"))
+        except PipelineError as exc:
+            reasons.append(f"comparison report is unreadable: {exc}")
+    else:
+        reasons.append("comparison report is missing; the comparison verdict cannot be confirmed")
+    if comparison_decision != "PASS":
+        reasons.append(f"comparison verdict is {comparison_decision}; a comparison PASS is required but not sufficient")
+    artifact_id = (final_artifact_id or "").strip()
+    if not artifact_id.isdigit() or int(artifact_id) <= 0:
+        reasons.append("final verified/accepted artifact ID is missing; required artifacts are not confirmed")
+    tag_record = None
+    if tag_identity_path is not None:
+        try:
+            tag_record = _tag_identity(_json(tag_identity_path))
+        except PipelineError as exc:
+            reasons.append(f"annotated tag identity is unavailable: {exc}")
+        else:
+            if expected_tag_object and tag_record["annotated_tag_object"] != expected_tag_object:
+                reasons.append("annotated tag object differs from the build job output")
+    decision = "PASS" if not reasons else "HOLD"
+    record = {
+        "schema": 1,
+        "decision": decision,
+        "comparison_decision": comparison_decision,
+        "requirements": requirement_records,
+        "evidence": evidence_records,
+        "final_artifact_id": artifact_id or None,
+        "tag_identity": tag_record,
+        "reasons": reasons,
+    }
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "final-decision.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    lines = [f"# Final release decision: {decision}", "", f"Comparison verdict: {comparison_decision}", "", "## HOLD reasons"]
+    lines.extend([f"- {reason}" for reason in reasons] or ["- None"])
+    lines += ["", "## Required steps and jobs"]
+    lines.extend(f"- {item['name']}: {item['outcome']} (satisfied: {str(item['satisfied']).lower()})" for item in requirement_records)
+    lines += ["", "## Required evidence"]
+    lines.extend(f"- {item['name']}: present={str(item['present']).lower()} ({item['path']})" for item in evidence_records)
+    if tag_record is not None:
+        lines += [
+            "",
+            "## Annotated tag identity",
+            f"- tag: `{tag_record['tag']}`",
+            f"- annotated tag object SHA: `{tag_record['annotated_tag_object']}`",
+            f"- tag target commit SHA: `{tag_record['tag_commit']}`",
+        ]
+    lines.append("")
+    (output_dir / "final-decision.md").write_text("\n".join(lines), encoding="utf-8")
+    return record
 
 
 def collect_environment(workflow_path: Path, output: Path) -> dict[str, Any]:
@@ -749,6 +953,7 @@ def main() -> int:
     compare.add_argument("--left", type=Path, required=True)
     compare.add_argument("--right", type=Path, required=True)
     compare.add_argument("--output", type=Path, required=True)
+    compare.add_argument("--tag-identity", type=Path)
     fetch = sub.add_parser("fetch-rc")
     fetch.add_argument("--metadata", type=Path, required=True)
     fetch.add_argument("--repository", required=True)
@@ -789,7 +994,39 @@ def main() -> int:
     attach.add_argument("--comparison", type=Path, required=True)
     attach.add_argument("--rc-provenance", type=Path, required=True)
     attach.add_argument("--tag-metadata", type=Path, required=True)
+    attach.add_argument("--tag-identity", type=Path, required=True)
+    attach.add_argument("--expected-tag-object", default="")
+    tag_identity = sub.add_parser("tag-identity")
+    tag_identity.add_argument("--tag", required=True)
+    tag_identity.add_argument("--tag-object", required=True)
+    tag_identity.add_argument("--commit", required=True)
+    tag_identity.add_argument("--output", type=Path, required=True)
+    requirements = sub.add_parser("requirements")
+    requirements.add_argument("--output", type=Path, required=True)
+    requirements.add_argument("--require", action="append", default=[], metavar="NAME=OUTCOME")
+    requirements.add_argument("--artifact-id", action="append", default=[], metavar="NAME=ID")
+    requirements.add_argument("--github-output", type=Path)
+    finalize = sub.add_parser("finalize")
+    finalize.add_argument("--output", type=Path, required=True)
+    finalize.add_argument("--comparison", type=Path)
+    finalize.add_argument("--require", action="append", default=[], metavar="NAME=OUTCOME")
+    finalize.add_argument("--evidence", action="append", default=[], metavar="NAME=PATH")
+    finalize.add_argument("--final-artifact-id", default="")
+    finalize.add_argument("--tag-identity", type=Path)
+    finalize.add_argument("--expected-tag-object", default="")
     args = parser.parse_args()
+    def pairs(values: list[str], label: str) -> list[tuple[str, str]]:
+        parsed: list[tuple[str, str]] = []
+        for value in values:
+            name, separator, rest = value.partition("=")
+            if not separator or not name:
+                raise PipelineError(f"invalid {label} argument: {value}")
+            parsed.append((name, rest))
+        return parsed
+
+    def path_pairs(values: list[str]) -> list[tuple[str, Path]]:
+        return [(name, Path(value)) for name, value in pairs(values, "evidence")]
+
     try:
         if args.command == "version":
             found, tag = version_from_changelog(args.changelog)
@@ -825,11 +1062,43 @@ def main() -> int:
         if args.command == "validate-tag":
             validate_tag_identity(args.metadata, tag=args.tag, commit=args.commit)
             return 0
+        if args.command == "tag-identity":
+            record = write_tag_identity(tag=args.tag, tag_object=args.tag_object, commit=args.commit, output=args.output)
+            print(json.dumps(record, sort_keys=True))
+            return 0
+        if args.command == "requirements":
+            record = record_requirements(
+                output=args.output,
+                requirements=pairs(args.require, "require"),
+                artifact_ids=pairs(args.artifact_id, "artifact-id"),
+                github_output=args.github_output,
+            )
+            print(json.dumps({"ready": record["ready"], "reasons": record["reasons"]}, sort_keys=True))
+            return 0
+        if args.command == "finalize":
+            record = finalize_decision(
+                output_dir=args.output,
+                comparison_path=args.comparison,
+                requirements=pairs(args.require, "require"),
+                evidence=path_pairs(args.evidence),
+                final_artifact_id=args.final_artifact_id,
+                tag_identity_path=args.tag_identity,
+                expected_tag_object=args.expected_tag_object,
+            )
+            print(json.dumps({"decision": record["decision"], "reasons": record["reasons"]}, sort_keys=True))
+            return 0
         if args.command == "attest":
             create_rc_attestation(args.bundle, args.second, args.comparison, first_artifact_id=args.first_artifact_id, second_artifact_id=args.second_artifact_id)
             return 0
         if args.command == "attach-comparison":
-            attach_comparison(args.bundle, args.comparison, rc_provenance=args.rc_provenance, tag_metadata=args.tag_metadata)
+            attach_comparison(
+                args.bundle,
+                args.comparison,
+                rc_provenance=args.rc_provenance,
+                tag_metadata=args.tag_metadata,
+                tag_identity=args.tag_identity,
+                expected_tag_object=args.expected_tag_object,
+            )
             return 0
         if args.command == "hold":
             args.output.mkdir(parents=True, exist_ok=True)
@@ -857,7 +1126,8 @@ def main() -> int:
             details += ["", "## Evidence", "```json", json.dumps(report, sort_keys=True, indent=2), "```", ""]
             (args.output / "comparison.md").write_text("\n".join(details), encoding="utf-8")
             return 0
-        result = compare_bundles(args.left, args.right, output_dir=args.output)
+        identity = _json(args.tag_identity) if args.tag_identity is not None else None
+        result = compare_bundles(args.left, args.right, output_dir=args.output, tag_identity=identity)
         return 0 if result["decision"] == "PASS" else 1
     except (PipelineError, GateError, OSError) as exc:
         print(f"release pipeline HOLD: {exc}", file=sys.stderr)

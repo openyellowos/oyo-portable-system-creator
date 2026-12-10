@@ -125,7 +125,7 @@ dpkg-source -x ../oyo-portable-system-creator_${PACKAGE_VERSION}.dsc /tmp/oyo-po
 
 ## リリース手順
 
-`.github/workflows/build-release.yml` は `v*` 形式のタグ push で起動し、対象コミットのテスト、ソース・バイナリのビルド、成果物の検証を行います。検証済み成果物は7日間保持される GitHub Actions artifact に保存されます。このワークフローは GitHub Release を作成・公開せず、Release への添付も行いません。Release の作成・公開には、成果物・manifest・タグの参照先を確認したうえで、管理者による別途の承認と手動操作が必要です。
+リリースは「RCの独立2ビルドと比較」→「実機受入」→「製品責任者の明示承認」→「annotated tag の作成」→「正式タグビルドと受入RCの照合」の順に進めます。`.github/workflows/build-release.yml` は annotated tag の push で起動し、受入済みRCとの照合に成功した場合のみ `verified-release-candidate-*` を作成します。GitHub Release の作成・公開は行わず、Release への添付も行いません。手順・metadata形式・HOLD条件・保持期間・公開前確認は[リリースワークフロー](docs/release-workflow.md)に集約しています。
 
 `debian/changelog` の先頭エントリを、リリース時に決定したバージョンに更新し、ディストリビューションを `unstable` などのリリース済み値にします（`UNRELEASED` のままではワークフローの検証に失敗します）。Git タグは changelog のバージョンと一致させ、`vMAJOR.MINOR.PATCH` 形式にします。`3.0 (native)` 形式なので Debian revision は付けません。タグは `v<決定したバージョン>`、changelog は `debian revision` を付けない同じバージョン、という対応です。
 
@@ -136,13 +136,6 @@ RELEASE_VERSION=REPLACE_WITH_DECIDED_VERSION  # プレースホルダー。実�
 dch --newversion "$RELEASE_VERSION"
 ```
 
-生成されたエントリの内容とディストリビューション（`unstable` など）を編集し、バージョンがタグから `v` を除いた値と一致することを確認します。次のコマンドも形式例です。`RELEASE_VERSION` は上記のプレースホルダーを実際に決定した値へ置き換えてください。
+生成されたエントリの内容とディストリビューション（`unstable` など）を編集し、バージョンがタグ名から `v` を除いた値と一致することを確認します。ここまでがバージョン決定と changelog 更新であり、まだタグは作成しません。Ruleset によりタグの更新・削除は禁止されているため、タグ作成のコマンドはこの README には記載しません。[リリースワークフロー](docs/release-workflow.md)の受入・承認手順に従い、RCの二重ビルド比較・実機受入・製品責任者の明示承認を経た場合にのみ annotated tag を作成してください。
 
-```bash
-git add debian/changelog
-git commit -m "Release ${RELEASE_VERSION}"
-git tag "v${RELEASE_VERSION}"
-git push origin "v${RELEASE_VERSION}"
-```
-
-ワークフローは `.deb`、`.dsc`、`.changes`、`.buildinfo`、native source tarball を検査し、`.changes` と `.dsc` に記録されたファイル一覧・サイズ・SHA-256 も照合します。成功後は Actions の実行結果から artifact を取得できます。GitHub Release への公開は別作業であり、管理者が workflow summary と artifact を確認してから行います。
+ワークフローは `.deb`、`.dsc`、`.changes`、`.buildinfo`、native source tarball を検査し、`.changes` と `.dsc` に記録されたファイル一覧・サイズ・SHA-256 も照合します。Actions artifact の保持期間は90日であり、期限前に管理者が管理されたリリース記録へ退避し、artifact ID・run/attempt・保存先・SHA-256 を記録します。GitHub Release への公開は別作業であり、管理者が workflow summary・最終判定・verified artifact を確認してから行います。

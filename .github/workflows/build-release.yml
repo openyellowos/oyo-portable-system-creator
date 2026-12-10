@@ -69,8 +69,12 @@ jobs:
           }
           /usr/bin/python3 scripts/release_pipeline.py validate-tag \
             --metadata "$RUNNER_TEMP/tag-metadata.json" --tag "$GITHUB_REF_NAME" --commit "$commit"
+          /usr/bin/python3 scripts/release_pipeline.py tag-identity \
+            --tag "$GITHUB_REF_NAME" --tag-object "$tag_object" --commit "$commit" \
+            --output "$RUNNER_TEMP/tag-identity.json"
           echo "metadata=$RUNNER_TEMP/tag-metadata.json" >> "$GITHUB_OUTPUT"
           echo "tag_object=$tag_object" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
       - name: Fetch the exact RC artifact and verify GitHub provenance
         id: fetchrc
@@ -101,7 +105,8 @@ jobs:
             exit 0
           fi
           /usr/bin/python3 scripts/release_pipeline.py compare \
-            --left accepted-rc --right tag-candidate --output comparison
+            --left accepted-rc --right tag-candidate --output comparison \
+            --tag-identity "$RUNNER_TEMP/tag-identity.json"
           decision="$(jq -r '.decision' comparison/comparison.json)"
           echo "decision=$decision" >> "$GITHUB_OUTPUT"
 
@@ -119,20 +124,11 @@ jobs:
             --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --expected-commit "$RELEASE_COMMIT" \
             --expected-tag-object "$RELEASE_TAG_OBJECT"
 
-      - name: Preserve a HOLD report when any required verification failed
-        if: always() && (needs.build.result != 'success' || steps.checkout.outcome != 'success' || steps.download_tag.outcome != 'success' || steps.metadata.outcome != 'success' || steps.fetchrc.outcome != 'success' || steps.compare.outcome != 'success' || steps.finalref.outcome != 'success')
-        run: |
-          if [[ -f comparison/comparison.json ]]; then
-            /usr/bin/python3 scripts/release_pipeline.py append-hold --output comparison \
-              --reason "A required build, tag metadata, artifact retrieval, comparison, or final live tag ref verification failed or was skipped; do not verify or publish the candidate."
-          else
-            /usr/bin/python3 scripts/release_pipeline.py hold --output comparison \
-              --reason "A required build, tag metadata, artifact retrieval, comparison, or final live tag ref verification failed or was skipped; do not publish."
-          fi
       - name: Attach tag and RC provenance to diagnostics
         if: always()
         env:
           RC_METADATA: ${{ runner.temp }}/tag-metadata.json
+          RC_TAG_IDENTITY: ${{ runner.temp }}/tag-identity.json
           TAG_CANDIDATE_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
           PACKAGE_VERSION: ${{ needs.build.outputs.version }}
         run: |
@@ -144,19 +140,11 @@ jobs:
           [[ ! -f rc-accepted-binding/comparison.json ]] || cp rc-accepted-binding/comparison.json comparison/accepted-rc-binding.json
           [[ ! -f rc-accepted-binding/comparison.md ]] || cp rc-accepted-binding/comparison.md comparison/accepted-rc-binding.md
           [[ ! -f "$RC_METADATA" ]] || cp "$RC_METADATA" comparison/tag-metadata.json
+          [[ ! -f "$RC_TAG_IDENTITY" ]] || cp "$RC_TAG_IDENTITY" comparison/tag-identity.json
           RC_METADATA_FOUND=false
           [[ ! -f comparison/tag-metadata.json ]] || RC_METADATA_FOUND=true
           export RC_METADATA_FOUND
           /usr/bin/python3 -c 'import json,os,pathlib; p=pathlib.Path("comparison/tag-build-provenance.json"); p.write_text(json.dumps({"repository":os.environ.get("GITHUB_REPOSITORY"),"run_id":os.environ.get("GITHUB_RUN_ID"),"run_attempt":os.environ.get("GITHUB_RUN_ATTEMPT"),"tag":os.environ.get("GITHUB_REF_NAME"),"commit":os.environ.get("GITHUB_SHA"),"version":os.environ.get("PACKAGE_VERSION"),"unverified_tag_artifact_id":os.environ.get("TAG_CANDIDATE_ARTIFACT_ID"),"rc_metadata_available":os.environ.get("RC_METADATA_FOUND")=="true"},sort_keys=True,indent=2)+"\n")'
-
-      - name: Upload comparison and diagnostic report
-        if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: release-comparison-${{ github.run_id }}-${{ github.run_attempt }}
-          path: comparison/
-          if-no-files-found: error
-          retention-days: 90
 
       - name: Prepare separately identified verified candidate
         if: success() && steps.compare.outputs.decision == 'PASS' && steps.finalref.outcome == 'success'
@@ -169,7 +157,9 @@ jobs:
           /usr/bin/python3 scripts/release_pipeline.py attach-comparison \
             --bundle verified-candidate --comparison comparison/comparison.json \
             --rc-provenance accepted-rc/rc-provenance.json \
-            --tag-metadata "$RUNNER_TEMP/tag-metadata.json"
+            --tag-metadata "$RUNNER_TEMP/tag-metadata.json" \
+            --tag-identity "$RUNNER_TEMP/tag-identity.json" \
+            --expected-tag-object "${{ needs.build.outputs.tag_object }}"
           cp comparison/comparison.md verified-candidate/release-comparison.md
 
       - name: Upload verified release candidate (not a GitHub Release)
@@ -183,20 +173,71 @@ jobs:
           compression-level: 0
           retention-days: 90
 
+      - name: Record the final pipeline decision separately from the comparison verdict
+        if: always()
+        env:
+          FINAL_ARTIFACT_ID: ${{ steps.verified.outputs.artifact-id }}
+          EXPECTED_TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
+        run: |
+          set -euo pipefail
+          mkdir -p comparison
+          /usr/bin/python3 scripts/release_pipeline.py finalize \
+            --output comparison \
+            --comparison comparison/comparison.json \
+            --evidence "tag_candidate_manifest=tag-candidate/manifest.json" \
+            --evidence "accepted_rc_manifest=accepted-rc/manifest.json" \
+            --evidence "accepted_rc_provenance=accepted-rc/rc-provenance.json" \
+            --require "build_job=${{ needs.build.result }}" \
+            --require "checkout=${{ steps.checkout.outcome }}" \
+            --require "download_tag=${{ steps.download_tag.outcome }}" \
+            --require "tag_metadata=${{ steps.metadata.outcome }}" \
+            --require "fetch_rc=${{ steps.fetchrc.outcome }}" \
+            --require "compare=${{ steps.compare.outcome }}" \
+            --require "final_live_ref=${{ steps.finalref.outcome }}" \
+            --require "verified_candidate_upload=${{ steps.verified.outcome }}" \
+            --final-artifact-id "$FINAL_ARTIFACT_ID" \
+            --tag-identity "$RUNNER_TEMP/tag-identity.json" \
+            --expected-tag-object "$EXPECTED_TAG_OBJECT"
+
+      - name: Upload comparison, final decision, and diagnostic report
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: release-comparison-${{ github.run_id }}-${{ github.run_attempt }}
+          path: comparison/
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Summarize decision and manual publication boundary
         if: always()
         env:
           VERIFIED_ARTIFACT_ID: ${{ steps.verified.outputs.artifact-id }}
         run: |
+          set -euo pipefail
           {
             echo "## Formal tag build comparison"
             echo
-            if [[ "${{ steps.compare.outputs.decision }}" == "PASS" && "${{ steps.finalref.outcome }}" == "success" && "${{ steps.verified.outcome }}" == "success" ]]; then
+            decision=HOLD
+            if [[ -f comparison/final-decision.json ]]; then
+              decision="$(jq -r '.decision' comparison/final-decision.json)"
+            fi
+            comparison="unavailable"
+            if [[ -f comparison/comparison.json ]]; then
+              comparison="$(jq -r '.decision' comparison/comparison.json)"
+            fi
+            echo "Comparison verdict: \`$comparison\`; final pipeline decision: \`$decision\`."
+            echo
+            if [[ "$decision" == "PASS" ]]; then
               echo "Status: PASS; verified artifact ID: \`$VERIFIED_ARTIFACT_ID\`."
-              echo "Before publication, an independent human must review any listed `.changes`/`.buildinfo` byte differences and the full comparison evidence."
+              echo "Annotated tag object: \`$(jq -r '.annotated_tag_object' verified-candidate/tag-identity.json)\`; tag target commit: \`$(jq -r '.tag_commit' verified-candidate/tag-identity.json)\`."
+              echo "Before publication, an independent human must review any listed \`.changes\`/\`.buildinfo\` byte differences and the full comparison evidence."
               echo "No GitHub Release was created, changed, or published. An administrator must inspect the exact tag ref, Active Ruleset and comparison report, then obtain explicit product-owner publication approval."
             else
               echo "Status: HOLD. Do not publish. Only unverified tag build and diagnostic artifacts may exist."
               echo "The comparison report records required hash, environment, package-file, maintainer-script, and metadata differences where available."
+              echo "HOLD reasons from the final decision record:"
+              if [[ -f comparison/final-decision.json ]]; then
+                jq -r '.reasons[]?' comparison/final-decision.json | sed 's/^/- /'
+              fi
             fi
           } >> "$GITHUB_STEP_SUMMARY"

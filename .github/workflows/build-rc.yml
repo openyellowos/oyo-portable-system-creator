@@ -69,28 +69,51 @@ jobs:
       contents: read
     steps:
       - name: Check out exact tested commit
+        id: checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ needs.resolve.outputs.commit }}
           persist-credentials: false
+      - name: Verify dependent job results and artifact IDs before any comparison
+        id: requirements
+        if: always()
+        env:
+          RESOLVE_RESULT: ${{ needs.resolve.result }}
+          BUILD_A_RESULT: ${{ needs.build_a.result }}
+          BUILD_B_RESULT: ${{ needs.build_b.result }}
+          BUILD_A_ARTIFACT_ID: ${{ needs.build_a.outputs.artifact_id }}
+          BUILD_B_ARTIFACT_ID: ${{ needs.build_b.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p comparison
+          /usr/bin/python3 scripts/release_pipeline.py requirements \
+            --output comparison/rc-requirements.json --github-output "$GITHUB_OUTPUT" \
+            --require "resolve=$RESOLVE_RESULT" \
+            --require "build_a=$BUILD_A_RESULT" \
+            --require "build_b=$BUILD_B_RESULT" \
+            --artifact-id "build_a=$BUILD_A_ARTIFACT_ID" \
+            --artifact-id "build_b=$BUILD_B_ARTIFACT_ID"
       - name: Download build A by artifact ID
+        if: always() && steps.requirements.outputs.ready == '1'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           artifact-ids: ${{ needs.build_a.outputs.artifact_id }}
           path: rc-a
       - name: Download build B by artifact ID
+        if: always() && steps.requirements.outputs.ready == '1'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           artifact-ids: ${{ needs.build_b.outputs.artifact_id }}
           path: rc-b
       - name: Compare the two independent builds
         id: compare
+        if: always() && steps.requirements.outputs.ready == '1'
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p comparison
           /usr/bin/python3 scripts/release_pipeline.py compare --left rc-a --right rc-b --output comparison
-          echo "decision=PASS" >> "$GITHUB_OUTPUT"
+          echo "decision=$(jq -r '.decision' comparison/comparison.json)" >> "$GITHUB_OUTPUT"
       - name: Prepare accepted RC attestation bundle
         if: success()
         id: attest
@@ -106,16 +129,6 @@ jobs:
             --bundle accepted-rc --second rc-b --comparison comparison/comparison.json \
             --first-artifact-id "$FIRST_ARTIFACT_ID" --second-artifact-id "$SECOND_ARTIFACT_ID"
           cp comparison/comparison.md accepted-rc/pretag-comparison.md
-      - name: Record HOLD diagnostics if comparison did not complete
-        if: always() && (steps.compare.outcome != 'success' || steps.attest.outcome == 'failure')
-        run: |
-          if [[ "${{ steps.attest.outcome }}" == "failure" && -f comparison/comparison.json ]]; then
-            /usr/bin/python3 scripts/release_pipeline.py append-hold --output comparison \
-              --reason "RC attestation preparation failed; no accepted RC artifact may be used."
-          elif [[ ! -f comparison/comparison.json ]]; then
-            /usr/bin/python3 scripts/release_pipeline.py hold --output comparison \
-              --reason "One or both independent builds or their comparison failed; candidate is not accepted."
-          fi
       - name: Add build IDs and manifest evidence to the diagnostic bundle
         if: always()
         env:
@@ -131,14 +144,6 @@ jobs:
           BUILD_A_ARTIFACT_ID="$BUILD_A_ARTIFACT_ID" BUILD_B_ARTIFACT_ID="$BUILD_B_ARTIFACT_ID" \
           BUILD_VERSION="$BUILD_VERSION" SOURCE_COMMIT="$SOURCE_COMMIT" \
           /usr/bin/python3 -c 'import json, os, pathlib; p=pathlib.Path("comparison/build-provenance.json"); p.write_text(json.dumps({"run_id":os.environ.get("GITHUB_RUN_ID"),"run_attempt":os.environ.get("GITHUB_RUN_ATTEMPT"),"commit":os.environ.get("SOURCE_COMMIT"),"version":os.environ.get("BUILD_VERSION"),"build_artifact_ids":[os.environ.get("BUILD_A_ARTIFACT_ID"),os.environ.get("BUILD_B_ARTIFACT_ID")]},sort_keys=True,indent=2)+"\n")'
-      - name: Upload comparison and HOLD diagnostics
-        if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: rc-comparison-${{ github.run_id }}-${{ github.run_attempt }}
-          path: comparison/
-          if-no-files-found: error
-          retention-days: 90
       - name: Upload verified RC bundle
         if: success()
         id: accepted
@@ -149,6 +154,36 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 90
+      - name: Record the final RC decision separately from the comparison verdict
+        if: always()
+        env:
+          ACCEPTED_ARTIFACT_ID: ${{ steps.accepted.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          mkdir -p comparison
+          /usr/bin/python3 scripts/release_pipeline.py finalize \
+            --output comparison \
+            --comparison comparison/comparison.json \
+            --evidence "build_a_manifest=rc-a/manifest.json" \
+            --evidence "build_b_manifest=rc-b/manifest.json" \
+            --evidence "accepted_rc_manifest=accepted-rc/manifest.json" \
+            --require "resolve=${{ needs.resolve.result }}" \
+            --require "checkout=${{ steps.checkout.outcome }}" \
+            --require "build_a=${{ needs.build_a.result }}" \
+            --require "build_b=${{ needs.build_b.result }}" \
+            --require "requirements=${{ steps.requirements.outcome }}" \
+            --require "compare=${{ steps.compare.outcome }}" \
+            --require "attestation=${{ steps.attest.outcome }}" \
+            --require "accepted_rc_upload=${{ steps.accepted.outcome }}" \
+            --final-artifact-id "$ACCEPTED_ARTIFACT_ID"
+      - name: Upload comparison, final decision, and HOLD diagnostics
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: rc-comparison-${{ github.run_id }}-${{ github.run_attempt }}
+          path: comparison/
+          if-no-files-found: error
+          retention-days: 90
       - name: Summarize RC decision and retention
         if: always()
         env:
@@ -157,10 +192,21 @@ jobs:
           BUILD_B_ARTIFACT_ID: ${{ needs.build_b.outputs.artifact_id }}
           BUILD_VERSION: ${{ needs.build_a.outputs.version }}
         run: |
+          set -euo pipefail
           {
             echo "## Pre-tag RC decision"
             echo
-            if [[ "${{ steps.compare.outputs.decision }}" == "PASS" && "${{ steps.accepted.outcome }}" == "success" ]]; then
+            decision=HOLD
+            if [[ -f comparison/final-decision.json ]]; then
+              decision="$(jq -r '.decision' comparison/final-decision.json)"
+            fi
+            comparison="unavailable"
+            if [[ -f comparison/comparison.json ]]; then
+              comparison="$(jq -r '.decision' comparison/comparison.json)"
+            fi
+            echo "Comparison verdict: \`$comparison\`; final pipeline decision: \`$decision\`."
+            echo
+            if [[ "$decision" == "PASS" ]]; then
               echo "Status: PASS (two clean builds matched; no release tag or Release was created)"
               echo "Accepted artifact ID: \`$ACCEPTED_ARTIFACT_ID\`"
               echo "Accepted artifact: \`rc-accepted-$BUILD_VERSION-${{ needs.resolve.outputs.commit }}-${{ github.run_attempt }}\` (90-day Actions retention)"
@@ -170,5 +216,9 @@ jobs:
             else
               echo "Status: HOLD. Only unverified build artifacts and diagnostics exist. Do not create a release tag."
               echo "Build artifacts: \`$BUILD_A_ARTIFACT_ID\`, \`$BUILD_B_ARTIFACT_ID\`; comparison artifact: \`rc-comparison-${{ github.run_id }}-${{ github.run_attempt }}\`."
+              echo "HOLD reasons from the final decision record:"
+              if [[ -f comparison/final-decision.json ]]; then
+                jq -r '.reasons[]?' comparison/final-decision.json | sed 's/^/- /'
+              fi
             fi
           } >> "$GITHUB_STEP_SUMMARY"
