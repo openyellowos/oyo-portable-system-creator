@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 
@@ -12,6 +13,7 @@ class OptimizeService:
         self._setup_session_autostart(target_root)
         self._disable_gnome_software_autostart(target_root)
         self._setup_apt_cache_redirect(target_root)
+        self._ensure_apt_state_dirs(target_root)
 
     def _setup_journald(self, target_root: Path) -> None:
         conf_dir = target_root / "etc/systemd/journald.conf.d"
@@ -38,7 +40,9 @@ class OptimizeService:
             + "d /var/log/apt 0755 root root -\n"
             + "d /var/log/private 0700 root root -\n"
             + "d /var/log/PackageKit 0755 root root -\n"
-            + "d /var/cache/apt/archives 0755 root root -\n",
+            + "d /var/cache/apt/archives 0755 root root -\n"
+            + "d /var/lib/apt/lists 0755 root root -\n"
+            + "d /var/lib/apt/lists/partial 0700 _apt root -\n",
             encoding="utf-8",
         )
 
@@ -186,3 +190,29 @@ class OptimizeService:
             'Dir::Cache::archives "/tmp/apt-archives";\n',
             encoding="utf-8",
         )
+
+    def _ensure_apt_state_dirs(self, target_root: Path) -> None:
+        lists = target_root / "var/lib/apt/lists"
+        partial = lists / "partial"
+        lists.mkdir(parents=True, exist_ok=True)
+        partial.mkdir(parents=True, exist_ok=True)
+        lists.chmod(0o755)
+        partial.chmod(0o700)
+        if os.geteuid() != 0:
+            # The real workflow runs privileged; unit tests may run unprivileged.
+            return
+        root_gid = self._target_id(target_root / "etc/group", "root", 0)
+        apt_uid = self._target_id(target_root / "etc/passwd", "_apt", 42)
+        os.chown(lists, 0, root_gid)
+        os.chown(partial, apt_uid, root_gid)
+
+    @staticmethod
+    def _target_id(path: Path, name: str, default: int) -> int:
+        try:
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                fields = line.split(":")
+                if len(fields) >= 3 and fields[0] == name:
+                    return int(fields[2])
+        except (OSError, ValueError):
+            pass
+        return default

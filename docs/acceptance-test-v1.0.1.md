@@ -83,6 +83,9 @@ T06の前に `apt`、`apt-get`、Synaptic、`systemd-tmpfiles` の手動実行�
 ```sh
 sed -n '/apt-archives/p' /etc/tmpfiles.d/oyo-portable.conf
 stat -c '%U:%G %a %n' /tmp/apt-archives /tmp/apt-archives/partial
+stat -c '%U:%G %a %n' /var/lib/apt /var/lib/apt/lists /var/lib/apt/lists/partial
+test -f /var/lib/apt/extended_states && echo "extended_states=present"
+test -f /var/lib/apt/lists/lock && echo "lists_lock=present" || echo "lists_lock=absent"
 sudo -u _apt test -w /tmp/apt-archives/partial && echo writable
 sudo -u _apt test -x /tmp/apt-archives/partial && echo searchable
 sudo -u nobody test -r /tmp/apt-archives/partial; echo "nobody_read=$?"
@@ -95,6 +98,10 @@ grep -R "apt-archives" /etc/apt/apt.conf.d/ 2>/dev/null
 - 親 `/tmp/apt-archives` が `root:root 0755`。
 - `partial` が `_apt:root 0700`。
 - `_apt` が検索・書き込み可能。
+- `/var/lib/apt` と `/var/lib/apt/lists` が `root:root 0755`。
+- `/var/lib/apt/lists/partial` が `_apt:root 0700`。
+- `/var/lib/apt/extended_states` が存在する。
+- パッケージ一覧キャッシュ（`/var/lib/apt/lists/*_Packages` 等）はコピーされていない。`lists/lock` はAPT起動時に作成されるため、この時点では不存在でよい。
 - 一般ユーザー（例: `nobody`）から読み取り・検索できない。
 - APTアーカイブキャッシュが `/tmp/apt-archives` にリダイレクトされている。
 

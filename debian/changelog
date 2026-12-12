@@ -4,6 +4,9 @@ oyo-portable-system-creator (1.0.1) unstable; urgency=medium
     作成するよう修正し、APTサンドボックスが通常のダウンロードを行える
     ようにした（#48）。親ディレクトリの root:root 0755 とリダイレクト先
     /tmp/apt-archives は維持し、サンドボックスは無効化しない。
+  * ポータブルUSB作成時に /var/lib/apt 配下の管理情報を保持し、
+    lists と lists/partial を適切な所有者・モードで作成するよう修正した
+    （#53）。パッケージ一覧キャッシュは引き続きコピーしない。
   * RCと正式リリースのビルドを共通workflowに集約し、runnerを
     ubuntu-24.04に固定。ビルド環境のfingerprintと成果物の一致を
     タグ作成前に検証するゲートを追加した（#47）。

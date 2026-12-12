@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from src.services.optimize_service import OptimizeService
 
@@ -44,6 +45,9 @@ class OptimizeServiceTests(unittest.TestCase):
         self.assertIn("d /var/log/apt 0755 root root -", tmpfiles)
         self.assertIn("d /var/log/private 0700 root root -", tmpfiles)
         self.assertIn("d /var/log/PackageKit 0755 root root -", tmpfiles)
+        self.assertIn("d /var/lib/apt/lists 0755 root root -", tmpfiles)
+        self.assertIn("d /var/lib/apt/lists/partial 0700 _apt root -", tmpfiles)
+        self.assertNotIn("d /var/lib/apt/lists/partial 0700 root root -", tmpfiles)
         self.assertIn('Dir::Cache::archives "/tmp/apt-archives";', apt_conf)
         self.assertIn('export XDG_CACHE_HOME="$XDG_RUNTIME_DIR/oyo-cache"', profile)
         self.assertIn("redirect_home_cache_to_ram", session_script)
@@ -57,6 +61,33 @@ class OptimizeServiceTests(unittest.TestCase):
         self.assertIn("Exec=/usr/local/bin/oyo-portable-session-cache", autostart)
         self.assertIn("Hidden=true", gnome_software_autostart)
         self.assertIn("X-GNOME-Autostart-enabled=false", gnome_software_autostart)
+
+    def test_apply_creates_apt_lists_directories_with_target_owner_and_mode(self) -> None:
+        (self.root / "etc").mkdir()
+        (self.root / "etc/passwd").write_text(
+            "root:x:0:0:root:/root:/bin/bash\n"
+            "_apt:x:42:65534::/nonexistent:/usr/sbin/nologin\n",
+            encoding="utf-8",
+        )
+        (self.root / "etc/group").write_text(
+            "root:x:0:\nnogroup:x:65534:\n",
+            encoding="utf-8",
+        )
+
+        with (
+            patch("src.services.optimize_service.os.geteuid", return_value=0),
+            patch("src.services.optimize_service.os.chown") as chown,
+        ):
+            self.service.apply(self.root)
+
+        lists = self.root / "var/lib/apt/lists"
+        partial = lists / "partial"
+        self.assertTrue(lists.is_dir())
+        self.assertTrue(partial.is_dir())
+        self.assertEqual(lists.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(partial.stat().st_mode & 0o777, 0o700)
+        chown.assert_any_call(lists, 0, 0)
+        chown.assert_any_call(partial, 42, 0)
 
 
 if __name__ == "__main__":

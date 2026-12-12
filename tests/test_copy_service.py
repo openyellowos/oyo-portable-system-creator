@@ -66,6 +66,61 @@ class CopyServiceTests(unittest.TestCase):
 
         self.assertNotIn("--filter", command)
 
+    def test_create_mode_preserves_apt_state_but_still_excludes_lists_cache(self) -> None:
+        create_excludes = self.service._exclude_patterns_for_mode("create")
+        backup_excludes = self.service._exclude_patterns_for_mode("backup")
+
+        self.assertNotIn("/var/lib/apt/*", create_excludes)
+        self.assertIn("/var/lib/apt/lists/*", create_excludes)
+        self.assertIn("/var/lib/apt/lists/*", backup_excludes)
+        self.assertNotIn("/var/lib/apt/*", backup_excludes)
+
+    def test_real_rsync_create_copy_preserves_apt_state_and_excludes_lists_cache(self) -> None:
+        import shutil
+        import subprocess
+
+        from src.services.optimize_service import OptimizeService
+
+        if shutil.which("rsync") is None:
+            self.skipTest("rsync is not installed")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = Path(tmpdir) / "source"
+            target = Path(tmpdir) / "target"
+            apt = source / "var/lib/apt"
+            (apt / "lists/partial").mkdir(parents=True)
+            (apt / "mirrors").mkdir()
+            (apt / "periodic").mkdir()
+            (apt / "extended_states").write_text("Auto-Installed: 1\n", encoding="utf-8")
+            (apt / "mirrors/mirror.list").write_text("mirror\n", encoding="utf-8")
+            (apt / "lists/archive.list").write_text("cache\n", encoding="utf-8")
+            (apt / "lists/partial/incomplete").write_text("partial\n", encoding="utf-8")
+            target.mkdir()
+
+            command = self.service._build_rsync_command(str(source), str(target), mode="create")
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            copied_apt = target / "var/lib/apt"
+            self.assertEqual(
+                (copied_apt / "extended_states").read_text(encoding="utf-8"),
+                "Auto-Installed: 1\n",
+            )
+            self.assertEqual(
+                (copied_apt / "mirrors/mirror.list").read_text(encoding="utf-8"),
+                "mirror\n",
+            )
+            lists = copied_apt / "lists"
+            self.assertTrue(lists.is_dir())
+            self.assertFalse((lists / "archive.list").exists())
+            self.assertFalse((lists / "partial").exists())
+
+            OptimizeService().apply(target)
+
+            partial = lists / "partial"
+            self.assertTrue(partial.is_dir())
+            self.assertEqual(lists.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(partial.stat().st_mode & 0o777, 0o700)
+
     def test_estimate_uses_c_locale_for_create_and_backup(self) -> None:
         class Runner:
             def __init__(self) -> None:
