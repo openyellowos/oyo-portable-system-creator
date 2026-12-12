@@ -32,7 +32,6 @@ CREATE_EXCLUDES = [
     "/root/*",
     "/var/log/*",
     "/var/backups/*",
-    "/var/lib/apt/*",
     "/var/lib/docker/*",
     "/var/lib/containers/*",
     "/usr/include/*",
