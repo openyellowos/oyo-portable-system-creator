@@ -94,6 +94,13 @@ class CopyServiceTests(unittest.TestCase):
             (apt / "mirrors/mirror.list").write_text("mirror\n", encoding="utf-8")
             (apt / "lists/archive.list").write_text("cache\n", encoding="utf-8")
             (apt / "lists/partial/incomplete").write_text("partial\n", encoding="utf-8")
+            (source / "etc").mkdir()
+            (source / "etc/passwd").write_text(
+                "root:x:0:0:root:/root:/bin/bash\n"
+                "_apt:x:1234:65534::/nonexistent:/usr/sbin/nologin\n",
+                encoding="utf-8",
+            )
+            (source / "etc/group").write_text("root:x:0:\n", encoding="utf-8")
             target.mkdir()
 
             command = self.service._build_rsync_command(str(source), str(target), mode="create")

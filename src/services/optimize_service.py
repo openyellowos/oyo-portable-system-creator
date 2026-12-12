@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from contextlib import ExitStack
 import os
 from pathlib import Path
+
+from src.core.errors import AppError
 
 
 class OptimizeService:
@@ -192,27 +195,91 @@ class OptimizeService:
         )
 
     def _ensure_apt_state_dirs(self, target_root: Path) -> None:
-        lists = target_root / "var/lib/apt/lists"
-        partial = lists / "partial"
-        lists.mkdir(parents=True, exist_ok=True)
-        partial.mkdir(parents=True, exist_ok=True)
-        lists.chmod(0o755)
-        partial.chmod(0o700)
-        if os.geteuid() != 0:
-            # The real workflow runs privileged; unit tests may run unprivileged.
-            return
-        root_gid = self._target_id(target_root / "etc/group", "root", 0)
-        apt_uid = self._target_id(target_root / "etc/passwd", "_apt", 42)
-        os.chown(lists, 0, root_gid)
-        os.chown(partial, apt_uid, root_gid)
+        try:
+            root_fd = os.open(target_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as exc:
+            raise self._unsafe_apt_state(exc) from exc
+        with ExitStack() as stack:
+            stack.callback(os.close, root_fd)
+            try:
+                root_gid = self._target_id(root_fd, "group", "root")
+                apt_uid = self._target_id(root_fd, "passwd", "_apt")
+                var_fd = self._open_dir(root_fd, "var")
+                stack.callback(os.close, var_fd)
+                lib_fd = self._open_dir(var_fd, "lib")
+                stack.callback(os.close, lib_fd)
+                apt_fd = self._open_or_create_dir(lib_fd, "apt", 0o755)
+                stack.callback(os.close, apt_fd)
+                lists_fd = self._open_or_create_dir(apt_fd, "lists", 0o755)
+                stack.callback(os.close, lists_fd)
+                partial_fd = self._open_or_create_dir(lists_fd, "partial", 0o700)
+                stack.callback(os.close, partial_fd)
+                os.fchmod(lists_fd, 0o755)
+                os.fchmod(partial_fd, 0o700)
+                if os.geteuid() == 0:
+                    os.fchown(lists_fd, 0, root_gid)
+                    os.fchown(partial_fd, apt_uid, root_gid)
+            except AppError:
+                raise
+            except OSError as exc:
+                raise self._unsafe_apt_state(exc) from exc
 
     @staticmethod
-    def _target_id(path: Path, name: str, default: int) -> int:
+    def _open_dir(parent_fd: int, name: str) -> int:
+        return os.open(
+            name,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+            dir_fd=parent_fd,
+        )
+
+    def _open_or_create_dir(self, parent_fd: int, name: str, mode: int) -> int:
         try:
-            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                fields = line.split(":")
-                if len(fields) >= 3 and fields[0] == name:
-                    return int(fields[2])
-        except (OSError, ValueError):
-            pass
-        return default
+            return self._open_dir(parent_fd, name)
+        except FileNotFoundError:
+            try:
+                os.mkdir(name, mode, dir_fd=parent_fd)
+            except FileExistsError:
+                pass
+            return self._open_dir(parent_fd, name)
+
+    def _target_id(self, root_fd: int, filename: str, name: str) -> int:
+        try:
+            etc_fd = os.open(
+                "etc",
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                dir_fd=root_fd,
+            )
+        except OSError as exc:
+            raise self._unsafe_apt_state(exc) from exc
+        try:
+            try:
+                file_fd = os.open(
+                    filename,
+                    os.O_RDONLY | os.O_NOFOLLOW,
+                    dir_fd=etc_fd,
+                )
+            except OSError as exc:
+                raise self._unsafe_apt_state(exc) from exc
+            with os.fdopen(file_fd, encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    fields = line.rstrip("\n").split(":")
+                    if len(fields) < 3 or fields[0] != name:
+                        continue
+                    try:
+                        value = int(fields[2])
+                    except ValueError as exc:
+                        raise self._unsafe_apt_state(
+                            f"invalid id for {name}: {fields[2]!r}"
+                        ) from exc
+                    if not 0 <= value <= 0xFFFFFFFE:
+                        raise self._unsafe_apt_state(f"invalid id for {name}: {value}")
+                    if filename == "passwd" and value == 0:
+                        raise self._unsafe_apt_state(f"refusing uid 0 for {name}")
+                    return value
+            raise self._unsafe_apt_state(f"{name} not found in {filename}")
+        finally:
+            os.close(etc_fd)
+
+    @staticmethod
+    def _unsafe_apt_state(reason: object) -> AppError:
+        return AppError.translated("E403", "error.apt_state_unsafe", reason=str(reason))

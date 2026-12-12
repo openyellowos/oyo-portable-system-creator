@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from src.core.errors import AppError
 from src.services.optimize_service import OptimizeService
 
 
@@ -13,9 +15,23 @@ class OptimizeServiceTests(unittest.TestCase):
         self.tempdir = tempfile.TemporaryDirectory()
         self.root = Path(self.tempdir.name)
         self.service = OptimizeService()
+        (self.root / "var/lib").mkdir(parents=True)
+        (self.root / "etc").mkdir()
+        self.write_ids()
 
     def tearDown(self) -> None:
         self.tempdir.cleanup()
+
+    def write_ids(self, apt_uid: str = "1234") -> None:
+        (self.root / "etc/passwd").write_text(
+            "root:x:0:0:root:/root:/bin/bash\n"
+            f"_apt:x:{apt_uid}:65534::/nonexistent:/usr/sbin/nologin\n",
+            encoding="utf-8",
+        )
+        (self.root / "etc/group").write_text(
+            "root:x:0:\nnogroup:x:65534:\n",
+            encoding="utf-8",
+        )
 
     def test_apply_writes_portable_tmpfs_and_journald_settings(self) -> None:
         self.service.apply(self.root)
@@ -63,20 +79,9 @@ class OptimizeServiceTests(unittest.TestCase):
         self.assertIn("X-GNOME-Autostart-enabled=false", gnome_software_autostart)
 
     def test_apply_creates_apt_lists_directories_with_target_owner_and_mode(self) -> None:
-        (self.root / "etc").mkdir()
-        (self.root / "etc/passwd").write_text(
-            "root:x:0:0:root:/root:/bin/bash\n"
-            "_apt:x:42:65534::/nonexistent:/usr/sbin/nologin\n",
-            encoding="utf-8",
-        )
-        (self.root / "etc/group").write_text(
-            "root:x:0:\nnogroup:x:65534:\n",
-            encoding="utf-8",
-        )
-
         with (
             patch("src.services.optimize_service.os.geteuid", return_value=0),
-            patch("src.services.optimize_service.os.chown") as chown,
+            patch("src.services.optimize_service.os.fchown") as chown,
         ):
             self.service.apply(self.root)
 
@@ -86,8 +91,64 @@ class OptimizeServiceTests(unittest.TestCase):
         self.assertTrue(partial.is_dir())
         self.assertEqual(lists.stat().st_mode & 0o777, 0o755)
         self.assertEqual(partial.stat().st_mode & 0o777, 0o700)
-        chown.assert_any_call(lists, 0, 0)
-        chown.assert_any_call(partial, 42, 0)
+        self.assertEqual(
+            [call.args[1:] for call in chown.call_args_list],
+            [(0, 0), (1234, 0)],
+        )
+
+    def test_apply_fails_closed_when_apt_uid_is_missing(self) -> None:
+        (self.root / "etc/passwd").write_text(
+            "root:x:0:0:root:/root:/bin/bash\n",
+            encoding="utf-8",
+        )
+
+        with self.assertRaises(AppError) as raised:
+            self.service.apply(self.root)
+
+        self.assertEqual(raised.exception.code, "E403")
+        self.assertFalse((self.root / "var/lib/apt/lists").exists())
+
+    def test_apply_fails_closed_for_invalid_apt_uid(self) -> None:
+        for value in ("abc", "-1", "0", "4294967295"):
+            with self.subTest(value=value):
+                self.write_ids(value)
+                with self.assertRaises(AppError) as raised:
+                    self.service.apply(self.root)
+                self.assertEqual(raised.exception.code, "E403")
+
+    def test_apply_refuses_absolute_symlinked_apt_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as outside_dir:
+            outside = Path(outside_dir)
+            (self.root / "var/lib/apt").symlink_to(outside)
+
+            with self.assertRaises(AppError) as raised:
+                self.service.apply(self.root)
+
+            self.assertEqual(raised.exception.code, "E403")
+            self.assertFalse((outside / "lists").exists())
+
+    def test_apply_refuses_relative_symlinked_lists_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as outside_dir:
+            outside = Path(outside_dir)
+            apt = self.root / "var/lib/apt"
+            apt.mkdir()
+            (apt / "lists").symlink_to(os.path.relpath(outside, apt))
+
+            with self.assertRaises(AppError) as raised:
+                self.service.apply(self.root)
+
+            self.assertEqual(raised.exception.code, "E403")
+            self.assertFalse((outside / "partial").exists())
+
+    def test_apply_does_not_read_host_passwd_through_symlink(self) -> None:
+        (self.root / "etc/passwd").unlink()
+        (self.root / "etc/passwd").symlink_to("/etc/passwd")
+
+        with self.assertRaises(AppError) as raised:
+            self.service.apply(self.root)
+
+        self.assertEqual(raised.exception.code, "E403")
+        self.assertFalse((self.root / "var/lib/apt/lists").exists())
 
 
 if __name__ == "__main__":
